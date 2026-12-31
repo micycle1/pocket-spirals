@@ -54,7 +54,7 @@ final class Contour {
         // shells and holes both keep the polygon on the right of the segment.
         if (inset == 0 && Orientation.index(a, b, p) > 0) {
             double dx = b.x - a.x, dy = b.y - a.y;
-            double scale = Math.max(Math.max(Math.abs(p.x), Math.abs(p.y)), Math.hypot(dx, dy));
+            double scale = Math.max(Math.max(Math.abs(p.x), Math.abs(p.y)), Math.sqrt(dx * dx + dy * dy));
             if (Math.abs(dx) > Math.abs(dy)) p.y -= Math.copySign(2 * Math.ulp(scale), dx);
             else p.x += Math.copySign(2 * Math.ulp(scale), dy);
         }

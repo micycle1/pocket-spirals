@@ -76,7 +76,7 @@ class DrawingControlsTest {
         var a = generate(square, arc);
         var b = generate(square, arc.withCutSpacing(CutSpacing.EUCLIDEAN));
         assertTrue(a.getStartPoint().equalsExact(b.getStartPoint()));
-        assertEquals(Math.hypot(6, 12), a.getStartPoint().distance(a.getEndPoint()), 1e-8);
+        assertEquals(Math.sqrt(6 * 6 + 12 * 12), a.getStartPoint().distance(a.getEndPoint()), 1e-8);
         assertEquals(18, b.getStartPoint().distance(b.getEndPoint()), 1e-8);
     }
 

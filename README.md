@@ -149,6 +149,14 @@ mvn test-compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java "-Dexec.mainClas
 
 The gallery writes the four README PNGs to `target/gallery/`. It also exports the disk, five-lobed shape and perforated disk from the top row as single-path SVGs and JTS WKT files. The SVG and PNG flip the Y axis for display.
 
+### Measuring performance
+
+Run [SpiralBenchmark.java](src/test/java/micycle/fermats/SpiralBenchmark.java) to time complete drawings with and without smoothing, including a separate `generateDetailed` run for the perforated disk. It builds the input polygons once, warms up for five rounds and reports the median of nine timed runs per case. Use the same JDK and machine when comparing revisions.
+
+```sh
+mvn test-compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java "-Dexec.mainClass=micycle.fermats.SpiralBenchmark" "-Dexec.classpathScope=test"
+```
+
 ## Construction and tradeoffs
 
 Based on Zhao et al., [Connected Fermat Spirals for Layered Fabrication](https://doi.org/10.1145/2897824.2925958), sections 3–4 and the appendix, and the single-path techniques in Tang and Ma, [Multi-Robot Connected Fermat Spiral Coverage](https://arxiv.org/abs/2403.13311v3), section 3. This Java implementation makes several practical choices for drawing.

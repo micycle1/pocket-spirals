@@ -10,6 +10,7 @@ import org.locationtech.jts.algorithm.Angle;
 import org.locationtech.jts.algorithm.RobustLineIntersector;
 import org.locationtech.jts.geom.*;
 import org.locationtech.jts.geom.prep.PreparedGeometry;
+import org.locationtech.jts.geom.prep.PreparedGeometryFactory;
 import org.locationtech.jts.index.quadtree.Quadtree;
 
 import micycle.fermats.ConnectedFermatSpirals.*;
@@ -436,20 +437,24 @@ final class Router {
 
     private void smoothPockets(List<List<Integer>> chains, List<LineString> spirals,
                                PreparedGeometry domain, List<Pocket> pockets) {
+        if (options.smoothingIterations() == 0) {
+            for (int i = 0; i < spirals.size(); i++) pockets.add(new Pocket(chains.get(i), spirals.get(i)));
+            return;
+        }
         // Check each update against both finished pockets and the remaining raw
         // spirals. A tight turn can then backtrack without undoing other pockets.
         Quadtree neighbors = new Quadtree();
-        for (LineString line : spirals) neighbors.insert(line.getEnvelopeInternal(), line);
+        var raw = spirals.stream().map(PreparedGeometryFactory::prepare).toList();
+        for (PreparedGeometry p : raw) neighbors.insert(p.getGeometry().getEnvelopeInternal(), p);
         for (int i = 0; i < spirals.size(); i++) {
             LineString line = spirals.get(i);
-            neighbors.remove(line.getEnvelopeInternal(), line);
-            LineString smooth = options.smoothingIterations() == 0 ? line
-                    : CurveOptimizer.smooth(line, domain, options, candidate -> {
-                        for (Object other : neighbors.query(candidate.getEnvelopeInternal()))
-                            if (candidate.intersects((LineString) other)) return false;
-                        return true;
-                    });
-            neighbors.insert(smooth.getEnvelopeInternal(), smooth);
+            neighbors.remove(line.getEnvelopeInternal(), raw.get(i));
+            LineString smooth = CurveOptimizer.smooth(line, domain, options, candidate -> {
+                for (Object other : neighbors.query(candidate.getEnvelopeInternal()))
+                    if (((PreparedGeometry) other).intersects(candidate)) return false;
+                return true;
+            });
+            neighbors.insert(smooth.getEnvelopeInternal(), smooth == line ? raw.get(i) : PreparedGeometryFactory.prepare(smooth));
             pockets.add(smooth == line ? new Pocket(chains.get(i), line) : new Pocket(chains.get(i), line, smooth));
         }
     }

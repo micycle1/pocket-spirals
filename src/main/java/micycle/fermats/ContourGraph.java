@@ -16,6 +16,9 @@ import micycle.fermats.ConnectedFermatSpirals.Options;
 
 /** Bidirectional stitching tuples (Tang & Ma, section 3) and a minimum spanning forest. */
 final class ContourGraph {
+    private static final double LAYER_RADIUS = 1.55;
+    private static final double PEER_RADIUS = 2.25;
+
     private record Segment(Contour ring, LineSegment line) {}
 
     record Site(double a, double b) {}
@@ -49,7 +52,7 @@ final class ContourGraph {
     ContourGraph(Polygon polygon, Options options) {
         w = options.spacing();
         offsets(polygon, options);
-        if (rings.isEmpty()) return;
+        if (rings.size() < 2) return;
         for (Contour ring : rings) {
             for (int i = 0; i < ring.points.length - 1; i++) {
                 var line = new LineSegment(ring.points[i], ring.points[i + 1]);
@@ -139,35 +142,49 @@ final class ContourGraph {
 
     /** A nearest neighbor in each adjacent layer, independent of traversal direction. */
     private static final class Sample {
+        final int id;
         final Contour ring;
         final double s, step;
         final Coordinate point;
         Sample inner, outer;
+        double innerDistance = Double.POSITIVE_INFINITY, outerDistance = Double.POSITIVE_INFINITY;
         // Equal-depth joins close a band. Match separately per opposing ring
         // so a closer hole cannot hide every connection to the shell.
         Map<Contour, Sample> peers;
 
-        Sample(Contour ring, double s, double step) {
+        Sample(int id, Contour ring, double s, double step) {
+            this.id = id;
             this.ring = ring;
             this.s = s;
             this.step = step;
             point = ring.at(s);
         }
 
-        void consider(Sample other, double w) {
-            int delta = other.ring.level - ring.level;
-            if (other.ring == ring || Math.abs(delta) > 1) return;
+        void considerEarlier(Sample other, double w, ProximityGrid grid) {
+            int delta = ring.level - other.ring.level;
+            if (delta > 1) return;
             double d = point.distance(other.point);
-            if (d > (delta == 0 ? 2.25 : 1.55) * w) return;
             if (delta == 0) {
-                if (peers == null) peers = new HashMap<>();
-                Sample prev = peers.get(other.ring);
-                if (prev == null || d < point.distance(prev.point)) peers.put(other.ring, other);
-            } else if (delta > 0) {
-                if (inner == null || d < point.distance(inner.point)) inner = other;
-            } else {
-                if (outer == null || d < point.distance(outer.point)) outer = other;
+                if (d > PEER_RADIUS * w) return;
+                considerPeer(other, d, grid);
+                other.considerPeer(this, d, grid);
+            } else if (d <= LAYER_RADIUS * w) {
+                if (d < outerDistance || (d == outerDistance && grid.precedes(other.id, outer.id))) {
+                    outerDistance = d;
+                    outer = other;
+                }
+                if (d < other.innerDistance || (d == other.innerDistance && grid.precedes(id, other.inner.id))) {
+                    other.innerDistance = d;
+                    other.inner = this;
+                }
             }
+        }
+
+        private void considerPeer(Sample other, double d, ProximityGrid grid) {
+            if (peers == null) peers = new HashMap<>();
+            Sample prev = peers.get(other.ring);
+            double best = prev == null ? Double.POSITIVE_INFINITY : point.distance(prev.point);
+            if (d < best || (d == best && grid.precedes(other.id, prev.id))) peers.put(other.ring, other);
         }
     }
 
@@ -176,21 +193,40 @@ final class ContourGraph {
     }
 
     private List<Edge> reciprocalEdges() {
-        List<Sample> samples = new ArrayList<>();
-        STRtree points = new STRtree();
+        int size = rings.stream().mapToInt(this::sampleCount).sum();
+        Sample[] samples = new Sample[size];
+        int sizeFilled = 0;
+        boolean hasPeers = false;
         for (Contour ring : rings) {
             int count = sampleCount(ring);
             double step = ring.length / count;
+            if (sizeFilled > 0 && samples[sizeFilled - 1].ring.level == ring.level) hasPeers = true;
             for (int i = 0; i < count; i++) {
-                Sample p = new Sample(ring, i * step, step);
-                samples.add(p);
-                points.insert(new Envelope(p.point), p);
+                samples[sizeFilled] = new Sample(sizeFilled, ring, i * step, step);
+                sizeFilled++;
             }
         }
-        for (Sample p : samples) {
-            Envelope box = new Envelope(p.point);
-            box.expandBy(2.25 * w);
-            points.query(box, item -> p.consider((Sample) item, w));
+
+        var grid = new ProximityGrid(size);
+        grid.reset((hasPeers ? PEER_RADIUS : LAYER_RADIUS) * w, i -> new Envelope(samples[i].point));
+        int start = 0;
+        for (Contour ring : rings) {
+            int count = sampleCount(ring);
+            // Rings arrive in level order. Compare each pair in both directions
+            // before indexing this ring, so we never search its own samples.
+            for (int i = 0; i < count; i++) {
+                Sample p = samples[start + i];
+                int x = grid.cell(p.point.x), y = grid.cell(p.point.y);
+                for (int dx = -1; dx <= 1; dx++) {
+                    for (int dy = -1; dy <= 1; dy++) {
+                        for (int j = grid.first(x + dx, y + dy); j >= 0; j = grid.next(j))
+                            p.considerEarlier(samples[j], w, grid);
+                    }
+                }
+            }
+            for (int i = start; i < start + count; i++)
+                grid.insert(i, samples[i].point.x, samples[i].point.y);
+            start += count;
         }
 
         Map<Long, Edge> pairs = new HashMap<>();
