@@ -1,0 +1,92 @@
+package micycle.fermats;
+
+import java.util.List;
+import java.util.Objects;
+
+import org.locationtech.jts.geom.Geometry;
+import org.locationtech.jts.geom.GeometryFactory;
+import org.locationtech.jts.geom.LineString;
+import org.locationtech.jts.geom.Polygon;
+import org.locationtech.jts.geom.prep.PreparedGeometry;
+import org.locationtech.jts.geom.prep.PreparedGeometryFactory;
+
+/** Contour-following, two-armed spiral fills in the XY plane. All lengths use input coordinates. */
+public final class ConnectedFermatSpirals {
+    private ConnectedFermatSpirals() {}
+
+    /**
+     * @param spacing distance between successive contours
+     * @param phase start position as a fraction of the first contour perimeter, in [0, 1)
+     * @param smoothingIterations number of spacing-aware smoothing passes, zero for raw polylines
+     */
+    public record Options(double spacing, double phase, int smoothingIterations) {
+        public Options {
+            if (!Double.isFinite(spacing) || spacing <= 0)
+                throw new IllegalArgumentException("Spacing must be finite and positive");
+            if (!(phase >= 0 && phase < 1))
+                throw new IllegalArgumentException("Phase must be in [0, 1)");
+            if (smoothingIterations < 0)
+                throw new IllegalArgumentException("Negative smoothing iteration count");
+        }
+
+        public Options(double spacing) {
+            this(spacing, 0.125, 4);
+        }
+    }
+
+    /** Creates a single open path with default smoothing. See {@link #generate(Polygon, Options)}. */
+    public static LineString generate(Polygon polygon, double spacing) {
+        return generate(polygon, new Options(spacing));
+    }
+
+    /**
+     * Returns the continuous path, or an empty line if no contour fits.
+     * @throws IllegalArgumentException if the polygon is invalid or the spacing is below coordinate resolution
+     * @throws IllegalStateException if joining every contour would require an unresolved connection
+     */
+    public static LineString generate(Polygon polygon, Options options) {
+        List<LineString> paths = generateAll(polygon, options);
+        if (paths.size() > 1)
+            throw new IllegalStateException("Could not join " + paths.size() + " strokes. Use generateAll or reduce spacing.");
+        return paths.isEmpty() ? polygon.getFactory().createLineString() : paths.get(0);
+    }
+
+    /** Like {@link #generateAll(Polygon, Options)} with default smoothing and phase. */
+    public static List<LineString> generateAll(Polygon polygon, double spacing) {
+        return generateAll(polygon, new Options(spacing));
+    }
+
+    /**
+     * Returns all strokes, starting with the outer shell. Keeps unresolved pieces separate.
+     * The input is never modified. Offsets use double precision even if the input
+     * uses a fixed grid. Returned lines use the input factory without rounding.
+     */
+    public static List<LineString> generateAll(Polygon polygon, Options options) {
+        Objects.requireNonNull(options);
+        if (polygon.isEmpty()) return List.of();
+        if (!polygon.isValid()) throw new IllegalArgumentException("Expected a valid polygon");
+        var bounds = polygon.getEnvelopeInternal();
+        double magnitude = Math.max(Math.max(Math.abs(bounds.getMinX()), Math.abs(bounds.getMaxX())),
+                Math.max(Math.abs(bounds.getMinY()), Math.abs(bounds.getMaxY())));
+        if (options.spacing() <= 64 * Math.ulp(magnitude))
+            throw new IllegalArgumentException("Spacing below coordinate resolution");
+        if (options.spacing() >= Math.min(bounds.getWidth(), bounds.getHeight())) return List.of();
+
+        // Fixed-precision buffer operations can collapse or duplicate whole levels.
+        Polygon shape = (Polygon) new GeometryFactory().createGeometry(polygon);
+        shape.normalize();
+        var graph = new ContourGraph(shape, options.spacing());
+        List<LineString> paths = new Router(graph, options).trace(polygon.getFactory());
+        if (paths.isEmpty()) return List.of();
+
+        PreparedGeometry domain = PreparedGeometryFactory.prepare(shape);
+        Geometry raw = shape.getFactory().buildGeometry(paths);
+        if (!raw.isSimple() || !domain.covers(raw))
+            throw new IllegalStateException("Invalid contour routing. Try a finer spacing or floating precision.");
+        if (options.smoothingIterations() == 0) return List.copyOf(paths);
+
+        List<LineString> smooth = paths.stream().map(p -> CurveOptimizer.smooth(p, domain, options)).toList();
+        return smooth.size() == 1 || shape.getFactory().buildGeometry(smooth).isSimple()
+                ? smooth : List.copyOf(paths);
+    }
+}
