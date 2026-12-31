@@ -1,6 +1,6 @@
 # Connected Fermat Spirals
 
-Fill a JTS polygon with one continuous, open drawing stroke. The line winds into each pocket and comes back out between the earlier turns. Both endpoints are on the outermost offset. Holes stay clear.
+Fill a JTS polygon with one continuous, open drawing stroke. By default the line winds into each pocket and comes back out between the earlier turns. Both endpoints are on the outermost offset unless you choose a start point. Holes stay clear.
 
 ![Three single strokes filling a disk, a five-lobed shape and a disk with four holes](docs/spirals.png)
 
@@ -44,6 +44,41 @@ LineString path = ConnectedFermatSpirals.generate(polygon, options);
 | `spacing` | required | Positive distance between neighboring turns in planar input units. Try a stroke width of 30–50% of this distance. |
 | `phase` | 0.125 | Start position in [0, 1) along the normalized first contour, clockwise from its lexicographically first vertex. Changing it can also move joins. |
 | `smoothingIterations` | 4 | Use 0 for the angular construction or 3–6 for rounded transitions. |
+| `strategy` | `HYBRID` | Selects the joins before smoothing. |
+| `seed` | 0 | Sets the repeatable sequence used by `RANDOM`. |
+| `start` | `null` | Exact XY start, overriding `phase` for the first stroke. |
+
+### Stitching strategies
+
+![The four stitching strategies applied to the same polygon, starting at the center](docs/strategies.png)
+
+Each drawing starts at (0, 0) and uses spacing 6.2. The color tracks travel along the resulting path.
+
+| Strategy | How joins are selected |
+| --- | --- |
+| `FERMAT` | Stagger the cuts by about one spacing on nested turns. Favor short, unpinched connections at branches. |
+| `MINIMUM_CURVATURE` | At each join, minimize the local change in squared turning angles. This can move connections onto existing corners. |
+| `HYBRID` | Keep the alternating Fermat arms where possible. Use the curvature score at branches and blocked turns. |
+| `RANDOM` | Pick among feasible sampled sites using a fresh random sequence initialized from the seed for each call. |
+
+```java
+import micycle.fermats.ConnectedFermatSpirals.Options;
+import micycle.fermats.ConnectedFermatSpirals.StitchingStrategy;
+
+var settings = new Options(6.2)
+        .withStrategy(StitchingStrategy.RANDOM)
+        .withSeed(42)
+        .withStart(new Coordinate(0, 0));
+LineString drawing = ConnectedFermatSpirals.generate(polygon, settings);
+```
+
+### Starting inside the drawing
+
+Supply a point on any turn, between turns or on the polygon boundary. The nearest contour becomes the root, so the path can work both outward and inward. An off-contour start adds a straight lead-in before smoothing, with the first vertex pinned to the supplied XY. The other endpoint remains on the root contour. The start must be covered by the polygon, and the lead-in must stay inside it. A point inside a hole or a lead-in across a notch raises `IllegalArgumentException`.
+
+Options copy the coordinate. Use `settings.withStart(null)` to restore phase-based entry. If the offsets split, `generateAll` returns the component with the requested start first and uses the phase for the others.
+
+### Geometry and errors
 
 Use a valid JTS `Polygon` in planar XY coordinates. Offsets are calculated in double precision. The returned geometry uses the input factory, without snapping generated vertices to a fixed grid. The input is unchanged. For a `MultiPolygon`, run each component separately.
 
@@ -59,15 +94,15 @@ Run `mvn test` to check the two-arm traversal, holes, pocket connections, narrow
 mvn test-compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java "-Dexec.mainClass=micycle.fermats.Gallery" "-Dexec.classpathScope=test" "-Djava.awt.headless=true"
 ```
 
-The gallery writes a color PNG, one editable SVG path per shape, and the corresponding JTS WKT files to `target/gallery/`. The SVG and PNG flip the Y axis for display.
+The gallery writes both PNGs, one editable SVG path per shape in the first image, and the corresponding JTS WKT files to `target/gallery/`. The SVG and PNG flip the Y axis for display.
 
 ## Construction and tradeoffs
 
-Based on Zhao et al., [Connected Fermat Spirals for Layered Fabrication](https://doi.org/10.1145/2897824.2925958), SIGGRAPH 2016, sections 3–4 and the appendix. This Java implementation makes several practical choices for drawing.
+Based on Zhao et al., [Connected Fermat Spirals for Layered Fabrication](https://doi.org/10.1145/2897824.2925958), sections 3–4 and the appendix, and the single-path techniques in Tang and Ma, [Multi-Robot Connected Fermat Spiral Coverage](https://arxiv.org/abs/2403.13311v3), section 3. This Java implementation makes several practical choices for drawing.
 
 1. **Contours.** JTS negative buffers of the original polygon produce shells and hole rings at half a spacing, then one spacing apart. If the initial inset changes topology, its distance is halved down to a minimum of 1/1024 of the spacing to retain narrow connections where possible.
-2. **Contour tree.** Sampled nearest-contour intervals approximate the paper's connection weights. Kruskal's algorithm favors shorter intervals. Visible same-level connections bridge opposing offset families, such as the shell and hole in an annulus.
-3. **Two arms.** Overlapping cuts step back one spacing per level. Alternating long and short arcs let the inward arm skip a turn and the outward arm fill it. At branches and obstructed turns, paired links splice the next contour into a free arc. Candidate links are checked against contours, the boundary and previous links.
+2. **Bidirectional matches.** Sample each ring at intervals of at most a quarter spacing. Two samples form a candidate cut location only if each picks the other as its closest sample in the opposite layer. Same-level connections between opposing rings, such as the shell and hole in an annulus, use reciprocal matches per ring pair. Kruskal's algorithm favors shorter matched intervals between successive layers and narrower gaps within a layer.
+3. **Routing.** Overlapping staggered cuts create the two interleaved arms. Other joins splice a contour into a free arc with two bridges. The curvature score estimates the four new bends minus the bends removed by both cuts. It is a local heuristic. All strategies check bridge visibility against the boundary, contours, lead-in and earlier bridges.
 4. **Fairing.** Optional Gauss–Newton passes combine displacement, chord-weighted smoothness and spacing penalties. The solver estimates neighboring turns from nearby nonlocal projections on each side and uses conjugate gradients. It reduces the update or keeps the original line if smoothing would violate containment or simplicity.
 
 Spacing is a visual target. Sharp corners, very narrow features, and the centers of pockets can show gaps or crowding. The connection search samples candidate sites and can miss a feasible join. Try finer spacing if a feature disappears. Smaller spacing increases the number of offsets and samples, so start coarse for interactive sketches.

@@ -4,12 +4,16 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Random;
 
+import org.locationtech.jts.algorithm.Angle;
 import org.locationtech.jts.algorithm.RobustLineIntersector;
 import org.locationtech.jts.geom.*;
+import org.locationtech.jts.geom.prep.PreparedGeometry;
 import org.locationtech.jts.index.quadtree.Quadtree;
 
 import micycle.fermats.ConnectedFermatSpirals.Options;
+import micycle.fermats.ConnectedFermatSpirals.StitchingStrategy;
 import micycle.fermats.ContourGraph.Edge;
 
 /** Reroute pairs of contour arcs and walk the resulting two-ended path. */
@@ -45,6 +49,7 @@ final class Router {
 
     private final ContourGraph graph;
     private final Options options;
+    private final Random random;
     private final double w;
     private final Quadtree bridges = new Quadtree();
     private final RobustLineIntersector intersector = new RobustLineIntersector();
@@ -52,17 +57,35 @@ final class Router {
     Router(ContourGraph graph, Options options) {
         this.graph = graph;
         this.options = options;
+        random = new Random(options.seed());
         w = options.spacing();
     }
 
-    List<LineString> trace(GeometryFactory factory) {
+    List<LineString> trace(GeometryFactory factory, PreparedGeometry domain) {
+        if (graph.rings.isEmpty()) return List.of();
         Cut[] incoming = new Cut[graph.rings.size()];
         List<LineString> result = new ArrayList<>();
         var pending = new ArrayDeque<Contour>();
-        for (Contour root : graph.rings) {
+        var roots = new ArrayList<>(graph.rings);
+        Coordinate entry = options.start();
+        End first = null;
+        if (entry != null) {
+            first = nearestEntry(entry);
+            roots.remove(first.ring);
+            roots.add(0, first.ring);
+            // Reserve the lead-in before choosing any bridges, including those
+            // that approach this contour from the outside.
+            if (entry.distance(first.point) > w * 1e-8) {
+                var lead = new LineSegment(entry, first.point);
+                if (!domain.covers(lead.toGeometry(factory)))
+                    throw new IllegalArgumentException("Lead-in to nearest contour leaves the polygon");
+                bridges.insert(new Envelope(entry, first.point), lead);
+            }
+        }
+        for (Contour root : roots) {
             if (incoming[root.id] != null) continue;
-            double width = Math.min(root.length / 5, root.tree.size() == 1 ? 1.8 * w : w);
-            Cut start = new Cut(root, root.length * options.phase() - width / 2, width);
+            End origin = first != null ? first : new End(root, root.length * options.phase());
+            Cut start = entryCut(origin);
             incoming[root.id] = start;
             pending.add(root);
             while (!pending.isEmpty()) {
@@ -84,9 +107,33 @@ final class Router {
                 }
                 pairArcs(ring, cuts);
             }
-            result.add(walk(factory, start));
+            result.add(walk(factory, start, entry));
+            first = null;
+            entry = null;
         }
         return result;
+    }
+
+    /** Keep the requested entry fixed. Shorten its gap if it would consume
+     * every reciprocal site leading to one of the root's neighbors. */
+    private Cut entryCut(End origin) {
+        Contour root = origin.ring;
+        double width = Math.min(root.length / 5, root.tree.size() == 1 && usesArms() ? 1.8 * w : w);
+        for (Edge edge : root.tree) {
+            double farthest = 0;
+            for (var site : edge.sites) {
+                double s = edge.a == root ? site.a() : site.b();
+                farthest = Math.max(farthest, root.wrap(origin.s - s));
+                if (farthest > width + 0.1 * w) break;
+            }
+            if (farthest > 0 && farthest <= width + 0.1 * w)
+                width = Math.min(width, farthest / 2);
+        }
+        return new Cut(new End(root, origin.s - width), origin);
+    }
+
+    private boolean usesArms() {
+        return options.strategy() == StitchingStrategy.FERMAT || options.strategy() == StitchingStrategy.HYBRID;
     }
 
     private Join choose(Contour ring, Contour child, Edge edge, List<Cut> cuts, boolean chain) {
@@ -94,44 +141,97 @@ final class Router {
         // Figure 5. Move both rerouting points back by one spacing. In a
         // chain the two cuts overlap, leaving one long arc and one short arc.
         // The incoming arm takes the short arc on every other contour.
-        double target = in.a.s + in.width() / 2 - w;
-        if (chain && in.width() > 1.05 * w && ring.length > 2 * (w + in.width())) {
-            Coordinate p = ring.at(target);
-            double t = nearest(child, p);
-            Join join = candidate(ring, child, target, t, in.width(), 0);
-            if (join.cost < 3.2 * w && clear(join)) return join;
+        if (usesArms() && chain && in.width() > 1.05 * w && ring.length > 2 * (w + in.width())) {
+            Join arm = staggered(ring, child, edge, in);
+            if (arm != null) return arm;
         }
 
         // At a branch, splice each child into a free interval of the parent.
         // Also use this when a gradient link dies at a corner or narrow neck.
-        double max = Math.min(Math.min(ring.length, child.length) / 5, child.tree.size() == 2 ? 1.8 * w : w);
+        double desired = usesArms() && child.tree.size() == 2 ? 1.8 * w : w;
+        double max = Math.min(Math.min(ring.length, child.length) / 5, desired);
         for (double factor : new double[]{1, 0.55, 0.2, 0.05}) {
             double width = max * factor;
             Join best = null;
+            double bestScore = Double.POSITIVE_INFINITY;
             for (var site : edge.sites) {
                 double s = edge.a == ring ? site.a() : site.b();
                 double t = edge.a == ring ? site.b() : site.a();
                 if (!free(ring, cuts, s, width)) continue;
-                double shift = chain ? ring.wrap(in.a.s - (s + width / 2)) : 0;
-                Join join = candidate(ring, child, s, t, width, 0.12 * shift);
-                if ((best == null || join.cost < best.cost) && clear(join)) best = join;
+                Join join = candidate(ring, child, s, t, width);
+                double score = switch (options.strategy()) {
+                    case FERMAT -> join.cost + (chain ? 0.12 * ring.wrap(in.a.s - (s + width / 2)) : 0);
+                    case MINIMUM_CURVATURE, HYBRID -> bendingChange(join);
+                    case RANDOM -> random.nextDouble();
+                };
+                if ((best == null || score < bestScore || score == bestScore && join.cost < best.cost) && clear(join)) {
+                    bestScore = score;
+                    best = join;
+                }
             }
             if (best != null) return best;
         }
         return null;
     }
 
-    private static double nearest(Contour ring, Coordinate p) {
-        double best = Double.POSITIVE_INFINITY, s = 0;
-        for (int i = 1; i < ring.points.length; i++) {
-            var seg = new LineSegment(ring.points[i - 1], ring.points[i]);
-            double d = seg.distance(p);
-            if (d < best) {
-                best = d;
-                s = ring.distance[i - 1] + seg.segmentFraction(p) * seg.getLength();
+    /** Use a reciprocal site even on a regular turn, where an unconstrained
+     * projection could otherwise jump to an unrelated part of the next contour. */
+    private Join staggered(Contour ring, Contour child, Edge edge, Cut in) {
+        double width = in.width();
+        double middle = in.a.s + width / 2;
+        double bestError = 0.65 * w;
+        Join best = null;
+        for (var site : edge.sites) {
+            double s = edge.a == ring ? site.a() : site.b();
+            double t = edge.a == ring ? site.b() : site.a();
+            double shift = ring.wrap(middle - s);
+            double error = Math.abs(shift - w);
+            if (shift >= width - 0.05 * w || error >= bestError) continue;
+            Join join = candidate(ring, child, s, t, width);
+            if (join.cost < 3.2 * w && clear(join)) {
+                bestError = error;
+                best = join;
             }
         }
-        return s;
+        return best;
+    }
+
+    // Estimate the change in squared turning angles at all four bridge ends.
+    // Subtracting the bend we remove favors replacing a corner over cutting a flat.
+    private double bendingChange(Join join) {
+        End a = join.reverse ? join.from.b : join.from.a;
+        End b = join.reverse ? join.from.a : join.from.b;
+        return bendingChange(join.from, join.left(), join.right()) + bendingChange(join.to, a, b);
+    }
+
+    private double bendingChange(Cut cut, End left, End right) {
+        Contour ring = cut.a.ring;
+        double h = Math.min(0.5 * w, cut.width() / 2);
+        Coordinate before = ring.at(cut.a.s - h), after = ring.at(cut.b.s + h);
+        Coordinate a = cut.a.point, b = cut.b.point, middle = ring.at(cut.a.s + cut.width() / 2);
+        double removed = bend(before, a, middle) + bend(a, middle, b) + bend(middle, b, after);
+        return bend(before, a, left.point) + bend(right.point, b, after) - removed;
+    }
+
+    private static double bend(Coordinate a, Coordinate b, Coordinate c) {
+        double turn = Math.PI - Angle.angleBetween(a, b, c);
+        return turn * turn;
+    }
+
+    private End nearestEntry(Coordinate p) {
+        double best = Double.POSITIVE_INFINITY;
+        End entry = null;
+        for (Contour ring : graph.rings) {
+            for (int i = 1; i < ring.points.length; i++) {
+                var seg = new LineSegment(ring.points[i - 1], ring.points[i]);
+                double d = seg.distance(p);
+                if (d < best) {
+                    best = d;
+                    entry = new End(ring, ring.distance[i - 1] + seg.segmentFraction(p) * seg.getLength());
+                }
+            }
+        }
+        return entry;
     }
 
     private static boolean free(Contour ring, List<Cut> cuts, double s, double width) {
@@ -143,14 +243,14 @@ final class Router {
         return true;
     }
 
-    private Join candidate(Contour ring, Contour child, double s, double t, double width, double penalty) {
+    private Join candidate(Contour ring, Contour child, double s, double t, double width) {
         Cut from = new Cut(ring, s, width);
         Cut to = new Cut(child, t, Math.min(width, child.length / 4));
         double direct = from.a.point.distance(to.a.point) + from.b.point.distance(to.b.point);
         double reversed = from.a.point.distance(to.b.point) + from.b.point.distance(to.a.point);
         // Penalize pinching at corners, even if both bridges are short.
-        double pinch = 2 * width - from.a.point.distance(from.b.point) - to.a.point.distance(to.b.point);
-        return new Join(from, to, reversed < direct, Math.min(direct, reversed) + penalty + pinch);
+        double pinch = width + to.width() - from.a.point.distance(from.b.point) - to.a.point.distance(to.b.point);
+        return new Join(from, to, reversed < direct, Math.min(direct, reversed) + pinch);
     }
 
     private boolean clear(Join join) {
@@ -196,10 +296,12 @@ final class Router {
         }
     }
 
-    private static LineString walk(GeometryFactory factory, Cut start) {
+    private LineString walk(GeometryFactory factory, Cut start, Coordinate entry) {
         CoordinateList path = new CoordinateList();
+        if (entry != null) path.add(entry, false);
         for (End e = start.b; e != null; e = e.arc.bridge) {
-            path.add(e.point, false);
+            if (e != start.b || entry == null || entry.distance(e.point) > w * 1e-8)
+                path.add(e.point, false);
             e.ring.append(path, e.s, e.arc.s, e.forward);
             path.add(e.arc.point, false);
         }

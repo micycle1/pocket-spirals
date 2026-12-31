@@ -12,14 +12,9 @@ import org.locationtech.jts.index.strtree.STRtree;
 import org.locationtech.jts.operation.buffer.BufferOp;
 import org.locationtech.jts.operation.buffer.BufferParameters;
 
-/** Sample the connecting segments of section 4 and build the minimum spanning forest. */
+/** Bidirectional stitching tuples (Tang & Ma, section 3) and a minimum spanning forest. */
 final class ContourGraph {
-    private record Segment(Contour ring, int index, LineSegment line) {
-        double project(Coordinate p) {
-            int i = index;
-            return ring.distance[i] + line.segmentFraction(p) * (ring.distance[i + 1] - ring.distance[i]);
-        }
-    }
+    private record Segment(Contour ring, LineSegment line) {}
 
     record Site(double a, double b) {}
 
@@ -52,7 +47,7 @@ final class ContourGraph {
         for (Contour ring : rings) {
             for (int i = 0; i < ring.points.length - 1; i++) {
                 var line = new LineSegment(ring.points[i], ring.points[i + 1]);
-                index.insert(new Envelope(line.p0, line.p1), new Segment(ring, i, line));
+                index.insert(new Envelope(line.p0, line.p1), new Segment(ring, line));
             }
         }
         // Include the domain boundary in subsequent visibility tests.
@@ -123,18 +118,85 @@ final class ContourGraph {
             rings.add(new Contour(rings.size(), level, ring));
     }
 
-    private void buildTree() {
-        Map<Long, Edge> pairs = new HashMap<>();
-        for (Contour ring : rings) {
-            int count = Math.max(12, (int) Math.ceil(ring.length / (0.5 * w)));
-            double step = ring.length / count;
-            for (int i = 0; i < count; i++) sample(pairs, ring, i * step, step);
+    /** A nearest neighbor in each adjacent layer, independent of traversal direction. */
+    private static final class Sample {
+        final Contour ring;
+        final double s, step;
+        final Coordinate point;
+        Sample inner, outer;
+        // Equal-depth joins close a band. Match separately per opposing ring
+        // so a closer hole cannot hide every connection to the shell.
+        Map<Contour, Sample> peers;
+
+        Sample(Contour ring, double s, double step) {
+            this.ring = ring;
+            this.s = s;
+            this.step = step;
+            point = ring.at(s);
         }
 
+        void consider(Sample other, double w) {
+            int delta = other.ring.level - ring.level;
+            if (other.ring == ring || Math.abs(delta) > 1) return;
+            double d = point.distance(other.point);
+            if (d > (delta == 0 ? 2.25 : 1.55) * w) return;
+            if (delta == 0) {
+                if (peers == null) peers = new HashMap<>();
+                Sample prev = peers.get(other.ring);
+                if (prev == null || d < point.distance(prev.point)) peers.put(other.ring, other);
+            } else if (delta > 0) {
+                if (inner == null || d < point.distance(inner.point)) inner = other;
+            } else {
+                if (outer == null || d < point.distance(outer.point)) outer = other;
+            }
+        }
+    }
+
+    int sampleCount(Contour ring) {
+        return Math.max(12, (int) Math.ceil(ring.length / (0.25 * w)));
+    }
+
+    private List<Edge> reciprocalEdges() {
+        List<Sample> samples = new ArrayList<>();
+        STRtree points = new STRtree();
+        for (Contour ring : rings) {
+            int count = sampleCount(ring);
+            double step = ring.length / count;
+            for (int i = 0; i < count; i++) {
+                Sample p = new Sample(ring, i * step, step);
+                samples.add(p);
+                points.insert(new Envelope(p.point), p);
+            }
+        }
+        for (Sample p : samples) {
+            Envelope box = new Envelope(p.point);
+            box.expandBy(2.25 * w);
+            points.query(box, item -> p.consider((Sample) item, w));
+        }
+
+        Map<Long, Edge> pairs = new HashMap<>();
+        for (Sample p : samples) {
+            if (p.inner != null && p.inner.outer == p) addPair(pairs, p, p.inner);
+            if (p.peers == null) continue;
+            for (Sample q : p.peers.values()) {
+                if (p.ring.id < q.ring.id && q.peers.get(p.ring) == p) addPair(pairs, p, q);
+            }
+        }
+        return new ArrayList<>(pairs.values());
+    }
+
+    private static void addPair(Map<Long, Edge> pairs, Sample p, Sample q) {
+        long key = ((long) p.ring.id << 32) | q.ring.id;
+        Edge edge = pairs.computeIfAbsent(key, k -> new Edge(p.ring, q.ring));
+        edge.sites.add(new Site(p.s, q.s));
+        if (p.ring.level == q.ring.level) edge.weight = Math.min(edge.weight, p.point.distance(q.point));
+        else edge.weight += (p.step + q.step) / 2;
+    }
+
+    private void buildTree() {
         // Kruskal. Equal-level edges close bands where a hole meets another
         // hole or the exterior between two offsets, e.g. the middle of an annulus.
-        List<Edge> edges = new ArrayList<>(pairs.values());
-        edges.removeIf(e -> e.weight == 0);
+        List<Edge> edges = reciprocalEdges();
         edges.sort(Comparator.comparing((Edge e) -> e.a.level == e.b.level)
                 .thenComparingDouble(e -> e.weight).thenComparingInt(e -> e.a.id).thenComparingInt(e -> e.b.id));
         int[] parent = new int[rings.size()];
@@ -154,41 +216,5 @@ final class ContourGraph {
             i = parent[i];
         }
         return i;
-    }
-
-    private void sample(Map<Long, Edge> pairs, Contour ring, double s, double step) {
-        Coordinate p = ring.at(s);
-        Envelope box = new Envelope(p);
-        box.expandBy(2.25 * w);
-        Map<Contour, Segment> nearby = new HashMap<>();
-        index.query(box, item -> {
-            Segment seg = (Segment) item;
-            Contour other = seg.ring;
-            if (other == ring || Math.abs(other.level - ring.level) > 1) return;
-            double d = seg.line.distance(p);
-            if (d > (other.level == ring.level ? 2.25 : 1.55) * w) return;
-            Segment prev = nearby.get(other);
-            if (prev == null || d < prev.line.distance(p)) nearby.put(other, seg);
-        });
-
-        Edge nearest = null;
-        double min = Double.POSITIVE_INFINITY;
-        for (Segment seg : nearby.values()) {
-            Contour other = seg.ring;
-            boolean first = ring.id < other.id;
-            Contour a = first ? ring : other, b = first ? other : ring;
-            long key = ((long) a.id << 32) | b.id;
-            Edge edge = pairs.computeIfAbsent(key, k -> new Edge(a, b));
-            double t = seg.project(p);
-            edge.sites.add(first ? new Site(s, t) : new Site(t, s));
-            double d = seg.line.distance(p);
-            // For equal levels there is no inward ordering. Prefer the narrowest gap.
-            if (other.level == ring.level) edge.weight = Math.min(edge.weight, d);
-            if (other.level > ring.level && (d < min || d == min && other.id < nearest.b.id)) {
-                min = d;
-                nearest = edge;
-            }
-        }
-        if (nearest != null) nearest.weight += step;
     }
 }

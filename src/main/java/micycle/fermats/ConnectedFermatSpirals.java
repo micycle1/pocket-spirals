@@ -3,6 +3,7 @@ package micycle.fermats;
 import java.util.List;
 import java.util.Objects;
 
+import org.locationtech.jts.geom.Coordinate;
 import org.locationtech.jts.geom.Geometry;
 import org.locationtech.jts.geom.GeometryFactory;
 import org.locationtech.jts.geom.LineString;
@@ -14,12 +15,28 @@ import org.locationtech.jts.geom.prep.PreparedGeometryFactory;
 public final class ConnectedFermatSpirals {
     private ConnectedFermatSpirals() {}
 
+    /** Choice of join between consecutive contours. */
+    public enum StitchingStrategy {
+        /** Stagger successive cuts by one spacing. Prefer short bridges at branches. */
+        FERMAT,
+        /** Minimize the local change in bending at every join. */
+        MINIMUM_CURVATURE,
+        /** Keep Fermat arms in pockets and minimize bending at branches and blocked turns. */
+        HYBRID,
+        /** Choose a feasible sampled join using a repeatable random sequence. */
+        RANDOM
+    }
+
     /**
      * @param spacing distance between successive contours
      * @param phase start position as a fraction of the first contour perimeter, in [0, 1)
      * @param smoothingIterations number of spacing-aware smoothing passes, zero for raw polylines
+     * @param strategy how to select connections between contours
+     * @param seed seed for RANDOM, ignored by the other strategies
+     * @param start optional XY starting point covered by the polygon, overrides phase for the first stroke
      */
-    public record Options(double spacing, double phase, int smoothingIterations) {
+    public record Options(double spacing, double phase, int smoothingIterations,
+                          StitchingStrategy strategy, long seed, Coordinate start) {
         public Options {
             if (!Double.isFinite(spacing) || spacing <= 0)
                 throw new IllegalArgumentException("Spacing must be finite and positive");
@@ -27,10 +44,41 @@ public final class ConnectedFermatSpirals {
                 throw new IllegalArgumentException("Phase must be in [0, 1)");
             if (smoothingIterations < 0)
                 throw new IllegalArgumentException("Negative smoothing iteration count");
+            Objects.requireNonNull(strategy, "strategy");
+            if (start != null) {
+                if (!start.isValid()) throw new IllegalArgumentException("Start must have finite XY coordinates");
+                start = new Coordinate(start.x, start.y);
+            }
+        }
+
+        @Override
+        public Coordinate start() {
+            return start == null ? null : start.copy();
+        }
+
+        public Options(double spacing, double phase, int smoothingIterations, StitchingStrategy strategy) {
+            this(spacing, phase, smoothingIterations, strategy, 0L, null);
+        }
+
+        public Options(double spacing, double phase, int smoothingIterations) {
+            this(spacing, phase, smoothingIterations, StitchingStrategy.HYBRID);
         }
 
         public Options(double spacing) {
             this(spacing, 0.125, 4);
+        }
+
+        public Options withStrategy(StitchingStrategy strategy) {
+            return new Options(spacing, phase, smoothingIterations, strategy, seed, start);
+        }
+
+        public Options withSeed(long seed) {
+            return new Options(spacing, phase, smoothingIterations, strategy, seed, start);
+        }
+
+        /** Start at this XY coordinate, or pass null to restore phase-based entry. */
+        public Options withStart(Coordinate start) {
+            return new Options(spacing, phase, smoothingIterations, strategy, seed, start);
         }
     }
 
@@ -57,7 +105,10 @@ public final class ConnectedFermatSpirals {
     }
 
     /**
-     * Returns all strokes, starting with the outer shell. Keeps unresolved pieces separate.
+     * Returns all strokes, starting with the requested entry or the outer shell.
+     * An off-contour entry uses a straight lead-in to the nearest contour.
+     * Throws IllegalArgumentException if the entry is outside the polygon or the lead-in leaves it.
+     * Keeps unresolved pieces separate.
      * The input is never modified. Offsets use double precision even if the input
      * uses a fixed grid. Returned lines use the input factory without rounding.
      */
@@ -65,6 +116,9 @@ public final class ConnectedFermatSpirals {
         Objects.requireNonNull(options);
         if (polygon.isEmpty()) return List.of();
         if (!polygon.isValid()) throw new IllegalArgumentException("Expected a valid polygon");
+        Coordinate start = options.start();
+        if (start != null && !polygon.covers(polygon.getFactory().createPoint(start)))
+            throw new IllegalArgumentException("Start must be inside the polygon or on its boundary");
         var bounds = polygon.getEnvelopeInternal();
         double magnitude = Math.max(Math.max(Math.abs(bounds.getMinX()), Math.abs(bounds.getMaxX())),
                 Math.max(Math.abs(bounds.getMinY()), Math.abs(bounds.getMaxY())));
@@ -75,11 +129,11 @@ public final class ConnectedFermatSpirals {
         // Fixed-precision buffer operations can collapse or duplicate whole levels.
         Polygon shape = (Polygon) new GeometryFactory().createGeometry(polygon);
         shape.normalize();
+        PreparedGeometry domain = PreparedGeometryFactory.prepare(shape);
         var graph = new ContourGraph(shape, options.spacing());
-        List<LineString> paths = new Router(graph, options).trace(polygon.getFactory());
+        List<LineString> paths = new Router(graph, options).trace(polygon.getFactory(), domain);
         if (paths.isEmpty()) return List.of();
 
-        PreparedGeometry domain = PreparedGeometryFactory.prepare(shape);
         Geometry raw = shape.getFactory().buildGeometry(paths);
         if (!raw.isSimple() || !domain.covers(raw))
             throw new IllegalStateException("Invalid contour routing. Try a finer spacing or floating precision.");

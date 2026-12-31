@@ -1,6 +1,7 @@
 package micycle.fermats;
 
 import static micycle.fermats.ConnectedFermatSpirals.*;
+import static micycle.fermats.ConnectedFermatSpirals.StitchingStrategy.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.Random;
@@ -50,6 +51,125 @@ class ConnectedFermatSpiralsTest {
         assertEquals(count, path.intersection(ray).getNumPoints());
         assertEquals(disk.getArea() / 5, path.getLength(), 50);
         assertTrue(path.getStartPoint().distance(path.getEndPoint()) < 10);
+    }
+
+    @Test
+    void hybridKeepsArmsAndChangesBranchJoins() {
+        Options defaults = new Options(5, 0.125, 0);
+        assertEquals(HYBRID, defaults.strategy());
+        assertEquals(HYBRID, new Options(5).strategy());
+        Polygon disk = Gallery.disk(0, 0, 100);
+        assertTrue(generate(disk, defaults).equalsExact(generate(disk, defaults.withStrategy(FERMAT))));
+
+        Polygon shape = Gallery.perforated();
+        var hybrid = generate(shape, defaults);
+        var fermat = generate(shape, defaults.withStrategy(FERMAT));
+        var minimum = generate(shape, defaults.withStrategy(MINIMUM_CURVATURE));
+        assertStroke(shape, hybrid);
+        assertStroke(shape, fermat);
+        assertStroke(shape, minimum);
+        assertFalse(hybrid.equalsExact(fermat));
+        assertFalse(hybrid.equalsExact(minimum));
+        assertTrue(bending(hybrid) < bending(fermat));
+    }
+
+    @Test
+    void minimumCurvatureReducesBendingOnRectangularContours() {
+        Polygon shape = rectangle(0, 0, 120, 93);
+        Options options = new Options(5, 0.125, 0, MINIMUM_CURVATURE);
+        var minimum = generate(shape, options);
+        assertStroke(shape, minimum);
+        assertTrue(bending(minimum) < bending(generate(shape, options.withStrategy(FERMAT))));
+    }
+
+    @Test
+    void randomIsRepeatablePerCallAndSeed() {
+        Polygon shape = Gallery.perforated();
+        var options = new Options(5, 0.25, 0, RANDOM).withSeed(123);
+        var a = generate(shape, options);
+        var b = generate(shape, options.withSeed(321));
+        assertStroke(shape, a);
+        assertStroke(shape, b);
+        assertFalse(a.equalsExact(b));
+        assertTrue(a.equalsExact(generate(shape.reverse(), options)));
+    }
+
+    @Test
+    void exactInteriorStartsCanTravelBothUpAndDownTheTree() {
+        Polygon shape = rectangle(0, 0, 100, 80);
+        for (var strategy : StitchingStrategy.values()) {
+            // Third contour, between turns, center, then the input boundary.
+            for (var entry : new Coordinate[]{new Coordinate(40, 12.5), new Coordinate(41, 18),
+                    new Coordinate(50, 40), new Coordinate(0, 47)}) {
+                Options options = new Options(5, 0, 2, strategy).withStart(entry);
+                var path = generate(shape, options);
+                assertStroke(shape, path);
+                assertTrue(entry.equals2D(path.getCoordinateN(0)));
+                assertTrue(path.getEnvelopeInternal().getWidth() > 90);
+                assertTrue(path.distance(GF.createPoint(new Coordinate(50, 40))) < 5);
+            }
+        }
+    }
+
+    @Test
+    void stitchingSitesAreMutuallyNearestAcrossLayers() {
+        var graph = new ContourGraph(Gallery.perforated(), 12);
+        int checked = 0;
+        for (Contour ring : graph.rings) {
+            for (var edge : ring.tree) {
+                if (edge.a != ring) continue;
+                for (var site : edge.sites) {
+                    Coordinate a = edge.a.at(site.a()), b = edge.b.at(site.b());
+                    assertNearest(graph, edge.a, edge.b, a, b);
+                    assertNearest(graph, edge.b, edge.a, b, a);
+                    checked++;
+                }
+            }
+        }
+        assertTrue(checked > 0);
+    }
+
+    private static void assertNearest(ContourGraph graph, Contour from, Contour to, Coordinate a, Coordinate b) {
+        double distance = a.distance(b);
+        for (Contour ring : graph.rings) {
+            if (ring.level != to.level || (from.level == to.level && ring != to)) continue;
+            int n = graph.sampleCount(ring);
+            for (int i = 0; i < n; i++)
+                assertTrue(a.distance(ring.at(i * (ring.length / n))) >= distance - 1e-9);
+        }
+    }
+
+    @Test
+    void startGapLeavesRoomForScarceReciprocalSites() {
+        Polygon shape = Gallery.perforated();
+        Coordinate entry = new Coordinate(33.2, 22.63);
+        var path = generate(shape, new Options(20).withStart(entry));
+        assertStroke(shape, path);
+        assertTrue(entry.equals2D(path.getCoordinate()));
+    }
+
+    @Test
+    void startSelectsFirstComponentAndDefensivelyCopiesCoordinates() {
+        Polygon shape = (Polygon) rectangle(0, 0, 50, 40).union(rectangle(50, 19, 25, 0.001))
+                .union(rectangle(75, 0, 50, 40));
+        Coordinate entry = new Coordinate(100, 20);
+        Options options = new Options(5).withStart(entry);
+        entry.x = 10;
+        options.start().x = 0;
+        var strokes = generateAll(shape, options);
+        assertEquals(2, strokes.size());
+        assertTrue(new Coordinate(100, 20).equals2D(strokes.get(0).getCoordinate()));
+        assertTrue(strokes.get(1).getEnvelopeInternal().getMaxX() < 75);
+        assertNull(options.withStart(null).start());
+    }
+
+    @Test
+    void rejectsUnusableStarts() {
+        Polygon shape = (Polygon) rectangle(0, 0, 100, 100).difference(rectangle(30, 30, 40, 40));
+        var options = new Options(5);
+        assertThrows(IllegalArgumentException.class, () -> options.withStart(new Coordinate(Double.NaN, 1)));
+        assertThrows(IllegalArgumentException.class, () -> generate(shape, options.withStart(new Coordinate(-1, 1))));
+        assertThrows(IllegalArgumentException.class, () -> generate(shape, options.withStart(new Coordinate(50, 50))));
     }
 
     @Test

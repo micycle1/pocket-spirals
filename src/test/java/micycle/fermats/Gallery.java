@@ -13,6 +13,7 @@ import org.locationtech.jts.geom.Polygon;
 import org.locationtech.jts.io.WKTWriter;
 
 import micycle.fermats.ConnectedFermatSpirals.Options;
+import micycle.fermats.ConnectedFermatSpirals.StitchingStrategy;
 
 /** Run as a Java application to render a gallery and export the actual strokes. */
 public final class Gallery {
@@ -48,12 +49,7 @@ public final class Gallery {
         var shapes = new Polygon[]{disk(0, 0, 96), lobes(), perforated()};
         String[] names = {"disk", "lobes", "perforated"};
         var image = new BufferedImage(1800, 600, BufferedImage.TYPE_INT_RGB);
-        Graphics2D g = image.createGraphics();
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
-        g.setColor(new Color(0xfffaf0));
-        g.fillRect(0, 0, image.getWidth(), image.getHeight());
-        g.setStroke(new BasicStroke(4.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        Graphics2D g = canvas(image);
         for (int i = 0; i < shapes.length; i++) {
             Polygon shape = shapes[i];
             LineString stroke = ConnectedFermatSpirals.generate(shape, new Options(4.4, 0.18, 5));
@@ -65,6 +61,39 @@ public final class Gallery {
         }
         g.dispose();
         ImageIO.write(image, "png", dir.resolve("spirals.png").toFile());
+        compareStrategies(dir, shapes[2]);
+    }
+
+    private static void compareStrategies(Path dir, Polygon shape) throws IOException {
+        var modes = StitchingStrategy.values();
+        var image = new BufferedImage(480 * modes.length, 520, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = canvas(image);
+        var options = new Options(6.2).withSeed(42).withStart(new Coordinate(0, 0));
+        g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 19));
+        for (int i = 0; i < modes.length; i++) {
+            var path = ConnectedFermatSpirals.generate(shape, options.withStrategy(modes[i]));
+            int x = 240 + 480 * i;
+            Graphics2D panel = (Graphics2D) g.create();
+            panel.translate(x, 240);
+            panel.scale(0.8, 0.8);
+            draw(panel, path);
+            panel.dispose();
+            String label = modes[i].name().replace('_', ' ');
+            g.setColor(INK[0]);
+            g.drawString(label, x - g.getFontMetrics().stringWidth(label) / 2, 494);
+        }
+        g.dispose();
+        ImageIO.write(image, "png", dir.resolve("strategies.png").toFile());
+    }
+
+    private static Graphics2D canvas(BufferedImage image) {
+        Graphics2D g = image.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_STROKE_CONTROL, RenderingHints.VALUE_STROKE_PURE);
+        g.setColor(new Color(0xfffaf0));
+        g.fillRect(0, 0, image.getWidth(), image.getHeight());
+        g.setStroke(new BasicStroke(4.5f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+        return g;
     }
 
     private static String svg(LineString stroke) {
