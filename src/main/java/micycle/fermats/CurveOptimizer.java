@@ -3,6 +3,7 @@ package micycle.fermats;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.function.Predicate;
 
 import org.locationtech.jts.geom.*;
 import org.locationtech.jts.geom.prep.PreparedGeometry;
@@ -23,6 +24,10 @@ final class CurveOptimizer {
     private record Contact(int i, int j, double t, double nx, double ny) {}
 
     static LineString smooth(LineString raw, PreparedGeometry domain, Options options) {
+        return smooth(raw, domain, options, path -> true);
+    }
+
+    static LineString smooth(LineString raw, PreparedGeometry domain, Options options, Predicate<LineString> clear) {
         double w = options.spacing();
         LineString simplified = (LineString) DouglasPeuckerSimplifier.simplify(raw, 0.018 * w);
         if (!simplified.isSimple() || !domain.covers(simplified)) simplified = raw;
@@ -46,7 +51,7 @@ final class CurveOptimizer {
                         q.y + w * scale * (x[2*i+1] - optimizer.original[2*i+1]));
             }
             LineString path = raw.getFactory().createLineString(p);
-            if (path.isSimple() && domain.covers(path)) return path;
+            if (path.isSimple() && domain.covers(path) && clear.test(path)) return path;
         }
         return raw;
     }

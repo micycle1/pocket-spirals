@@ -12,8 +12,8 @@ import org.locationtech.jts.geom.*;
 import org.locationtech.jts.geom.prep.PreparedGeometry;
 import org.locationtech.jts.index.quadtree.Quadtree;
 
-import micycle.fermats.ConnectedFermatSpirals.Options;
-import micycle.fermats.ConnectedFermatSpirals.StitchingStrategy;
+import micycle.fermats.ConnectedFermatSpirals.*;
+import micycle.fermats.Contour.Anchor;
 import micycle.fermats.ContourGraph.Edge;
 
 /** Reroute pairs of contour arcs and walk the resulting two-ended path. */
@@ -33,11 +33,11 @@ final class Router {
     }
 
     private record Cut(End a, End b) {
-        Cut(Contour c, double middle, double width) {
-            this(new End(c, middle - width / 2), new End(c, middle + width / 2));
+        Cut(Contour c, double middle, double span) {
+            this(new End(c, middle - span / 2), new End(c, middle + span / 2));
         }
 
-        double width() {
+        double span() {
             return a.ring.wrap(b.s - a.s);
         }
     }
@@ -51,6 +51,8 @@ final class Router {
     private final Options options;
     private final Random random;
     private final double w;
+    private final Cut[] incoming;
+    private final List<Join> joins = new ArrayList<>();
     private final Quadtree bridges = new Quadtree();
     private final RobustLineIntersector intersector = new RobustLineIntersector();
 
@@ -59,11 +61,11 @@ final class Router {
         this.options = options;
         random = new Random(options.seed());
         w = options.spacing();
+        incoming = new Cut[graph.rings.size()];
     }
 
     List<LineString> trace(GeometryFactory factory, PreparedGeometry domain) {
         if (graph.rings.isEmpty()) return List.of();
-        Cut[] incoming = new Cut[graph.rings.size()];
         List<LineString> result = new ArrayList<>();
         var pending = new ArrayDeque<Contour>();
         var roots = new ArrayList<>(graph.rings);
@@ -99,6 +101,7 @@ final class Router {
                     if (incoming[child.id] != null) continue;
                     Join join = choose(ring, child, edge, cuts, chain);
                     if (join == null) continue; // child becomes a separate root
+                    joins.add(join);
                     cuts.add(join.from);
                     connect(join.from.a, join.left());
                     connect(join.from.b, join.right());
@@ -107,7 +110,7 @@ final class Router {
                 }
                 pairArcs(ring, cuts);
             }
-            result.add(walk(factory, start, entry));
+            result.add(walk(factory, start, entry, null));
             first = null;
             entry = null;
         }
@@ -119,17 +122,22 @@ final class Router {
     private Cut entryCut(End origin) {
         Contour root = origin.ring;
         double width = Math.min(root.length / 5, root.tree.size() == 1 && usesArms() ? 1.8 * w : w);
+        double span = arcSpan(root, origin.s, width, Anchor.END);
+        while (Double.isNaN(span)) {
+            width /= 2;
+            span = arcSpan(root, origin.s, width, Anchor.END);
+        }
         for (Edge edge : root.tree) {
             double farthest = 0;
             for (var site : edge.sites) {
                 double s = edge.a == root ? site.a() : site.b();
                 farthest = Math.max(farthest, root.wrap(origin.s - s));
-                if (farthest > width + 0.1 * w) break;
+                if (farthest > span + 0.1 * w) break;
             }
-            if (farthest > 0 && farthest <= width + 0.1 * w)
-                width = Math.min(width, farthest / 2);
+            if (farthest > 0 && farthest <= span + 0.1 * w)
+                span = Math.min(span, farthest / 2);
         }
-        return new Cut(new End(root, origin.s - width), origin);
+        return new Cut(new End(root, origin.s - span), origin);
     }
 
     private boolean usesArms() {
@@ -141,7 +149,7 @@ final class Router {
         // Figure 5. Move both rerouting points back by one spacing. In a
         // chain the two cuts overlap, leaving one long arc and one short arc.
         // The incoming arm takes the short arc on every other contour.
-        if (usesArms() && chain && in.width() > 1.05 * w && ring.length > 2 * (w + in.width())) {
+        if (usesArms() && chain && cutWidth(in) > 1.05 * w && ring.length > 2 * (w + in.span())) {
             Join arm = staggered(ring, child, edge, in);
             if (arm != null) return arm;
         }
@@ -157,10 +165,12 @@ final class Router {
             for (var site : edge.sites) {
                 double s = edge.a == ring ? site.a() : site.b();
                 double t = edge.a == ring ? site.b() : site.a();
-                if (!free(ring, cuts, s, width)) continue;
-                Join join = candidate(ring, child, s, t, width);
+                double span = arcSpan(ring, s, width, Anchor.MIDDLE);
+                if (Double.isNaN(span) || !free(ring, cuts, s, span)) continue;
+                Join join = candidate(ring, child, s, t, width, span);
+                if (join == null) continue;
                 double score = switch (options.strategy()) {
-                    case FERMAT -> join.cost + (chain ? 0.12 * ring.wrap(in.a.s - (s + width / 2)) : 0);
+                    case FERMAT -> join.cost + (chain ? 0.12 * ring.wrap(in.a.s - (s + span / 2)) : 0);
                     case MINIMUM_CURVATURE, HYBRID -> bendingChange(join);
                     case RANDOM -> random.nextDouble();
                 };
@@ -171,14 +181,43 @@ final class Router {
             }
             if (best != null) return best;
         }
+        return endAnchoredJoin(ring, child, edge, cuts, max);
+    }
+
+    // A tiny pocket may expose only a vertex. A centered cut would turn
+    // around that corner and hide one of the two endpoints.
+    private Join endAnchoredJoin(Contour ring, Contour child, Edge edge, List<Cut> cuts, double max) {
+        for (double width = max; width >= max / 16; width /= 2) {
+            for (var site : edge.sites) {
+                double s = edge.a == ring ? site.a() : site.b();
+                double t = edge.a == ring ? site.b() : site.a();
+                for (Anchor a : List.of(Anchor.START, Anchor.END)) {
+                    Cut from = anchoredCut(ring, s, width, a);
+                    if (from == null || !free(ring, cuts, from.a.s + from.span() / 2, from.span())) continue;
+                    for (Anchor b : List.of(Anchor.START, Anchor.END)) {
+                        Cut to = anchoredCut(child, t, width, b);
+                        if (to == null) continue;
+                        Join join = new Join(from, to, a != b, 0);
+                        if (clear(join)) return join;
+                    }
+                }
+            }
+        }
         return null;
+    }
+
+    private Cut anchoredCut(Contour ring, double s, double width, Anchor anchor) {
+        double span = arcSpan(ring, s, width, anchor);
+        if (Double.isNaN(span)) return null;
+        return anchor == Anchor.START ? new Cut(new End(ring, s), new End(ring, s + span))
+                : new Cut(new End(ring, s - span), new End(ring, s));
     }
 
     /** Use a reciprocal site even on a regular turn, where an unconstrained
      * projection could otherwise jump to an unrelated part of the next contour. */
     private Join staggered(Contour ring, Contour child, Edge edge, Cut in) {
-        double width = in.width();
-        double middle = in.a.s + width / 2;
+        double width = cutWidth(in);
+        double middle = in.a.s + in.span() / 2;
         double bestError = 0.65 * w;
         Join best = null;
         for (var site : edge.sites) {
@@ -186,9 +225,13 @@ final class Router {
             double t = edge.a == ring ? site.b() : site.a();
             double shift = ring.wrap(middle - s);
             double error = Math.abs(shift - w);
-            if (shift >= width - 0.05 * w || error >= bestError) continue;
-            Join join = candidate(ring, child, s, t, width);
-            if (join.cost < 3.2 * w && clear(join)) {
+            if (error >= bestError) continue;
+            double span = arcSpan(ring, s, width, Anchor.MIDDLE);
+            // The staggered cuts must overlap without either containing the other.
+            if (Double.isNaN(span) || shift >= (in.span() + span) / 2 - 0.05 * w
+                    || shift <= Math.abs(in.span() - span) / 2 + 0.05 * w) continue;
+            Join join = candidate(ring, child, s, t, width, span);
+            if (join != null && join.cost < 3.2 * w && clear(join)) {
                 bestError = error;
                 best = join;
             }
@@ -206,9 +249,9 @@ final class Router {
 
     private double bendingChange(Cut cut, End left, End right) {
         Contour ring = cut.a.ring;
-        double h = Math.min(0.5 * w, cut.width() / 2);
+        double h = Math.min(0.5 * w, cut.span() / 2);
         Coordinate before = ring.at(cut.a.s - h), after = ring.at(cut.b.s + h);
-        Coordinate a = cut.a.point, b = cut.b.point, middle = ring.at(cut.a.s + cut.width() / 2);
+        Coordinate a = cut.a.point, b = cut.b.point, middle = ring.at(cut.a.s + cut.span() / 2);
         double removed = bend(before, a, middle) + bend(a, middle, b) + bend(middle, b, after);
         return bend(before, a, left.point) + bend(right.point, b, after) - removed;
     }
@@ -238,22 +281,49 @@ final class Router {
         for (Cut cut : cuts) {
             double d = ring.wrap(s - cut.b.s);
             double margin = width * 0.53;
-            if (d < margin || d > ring.length - cut.width() - margin) return false;
+            if (d < margin || d > ring.length - cut.span() - margin) return false;
         }
         return true;
     }
 
-    private Join candidate(Contour ring, Contour child, double s, double t, double width) {
-        Cut from = new Cut(ring, s, width);
-        Cut to = new Cut(child, t, Math.min(width, child.length / 4));
+    private double cutWidth(Cut cut) {
+        return options.cutSpacing() == CutSpacing.EUCLIDEAN ? cut.a.point.distance(cut.b.point) : cut.span();
+    }
+
+    private double arcSpan(Contour ring, double s, double width, Anchor anchor) {
+        return options.cutSpacing() == CutSpacing.EUCLIDEAN ? ring.chordSpan(s, width, anchor) : width;
+    }
+
+    private Join candidate(Contour ring, Contour child, double s, double t, double width, double span) {
+        double childSpan = arcSpan(child, t, Math.min(width, child.length / 4), Anchor.MIDDLE);
+        if (Double.isNaN(childSpan)) return null;
+        Cut from = new Cut(ring, s, span);
+        Cut to = new Cut(child, t, childSpan);
         double direct = from.a.point.distance(to.a.point) + from.b.point.distance(to.b.point);
         double reversed = from.a.point.distance(to.b.point) + from.b.point.distance(to.a.point);
         // Penalize pinching at corners, even if both bridges are short.
-        double pinch = width + to.width() - from.a.point.distance(from.b.point) - to.a.point.distance(to.b.point);
+        double pinch = span + to.span() - from.a.point.distance(from.b.point) - to.a.point.distance(to.b.point);
         return new Join(from, to, reversed < direct, Math.min(direct, reversed) + pinch);
     }
 
     private boolean clear(Join join) {
+        // An incoming cut at a fork must leave at least one candidate for
+        // each outgoing branch, including small pockets with just one site.
+        Contour child = join.to.a.ring;
+        if (child.tree.size() > 2) {
+            for (Edge edge : child.tree) {
+                if (edge.other(child) == join.from.a.ring) continue;
+                boolean available = false;
+                for (var site : edge.sites) {
+                    double s = edge.a == child ? site.a() : site.b();
+                    if (child.wrap(s - join.to.a.s) > join.to.span()) {
+                        available = true;
+                        break;
+                    }
+                }
+                if (!available) return false;
+            }
+        }
         var first = new LineSegment(join.from.a.point, join.left().point);
         var second = new LineSegment(join.from.b.point, join.right().point);
         return !intersects(first, second) && visible(first, join) && visible(second, join);
@@ -296,15 +366,95 @@ final class Router {
         }
     }
 
-    private LineString walk(GeometryFactory factory, Cut start, Coordinate entry) {
+    private LineString walk(GeometryFactory factory, Cut start, Coordinate entry, Cut terminal) {
         CoordinateList path = new CoordinateList();
         if (entry != null) path.add(entry, false);
-        for (End e = start.b; e != null; e = e.arc.bridge) {
+        End e = start.b;
+        while (true) {
             if (e != start.b || entry == null || entry.distance(e.point) > w * 1e-8)
                 path.add(e.point, false);
-            e.ring.append(path, e.s, e.arc.s, e.forward);
-            path.add(e.arc.point, false);
+            End next = e.arc;
+            boolean forward = e.forward;
+            // A standalone pocket stops at its fork. Restore the contour arc
+            // across the cuts that would normally detour through child pockets.
+            if (terminal != null && (e == terminal.a || e == terminal.b)) {
+                forward = e == terminal.b;
+                next = forward ? terminal.a : terminal.b;
+            }
+            e.ring.append(path, e.s, next.s, forward);
+            path.add(next.point, false);
+            if (next == start.a) break;
+            e = next.bridge;
         }
         return factory.createLineString(path.toCoordinateArray());
+    }
+
+    Result details(GeometryFactory factory, PreparedGeometry domain, List<LineString> raw, List<LineString> paths) {
+        List<OffsetContour> contours = new ArrayList<>();
+        List<Connection> connections = new ArrayList<>();
+        List<List<Integer>> chains = new ArrayList<>();
+        List<LineString> spirals = new ArrayList<>();
+        List<List<Cut>> children = new ArrayList<>();
+        var roots = new ArrayDeque<Cut>();
+        for (Contour c : graph.rings) {
+            contours.add(new OffsetContour(c.id, c.level, c.inset, c.hole,
+                    factory.createLinearRing(CoordinateArrays.copyDeep(c.points))));
+            children.add(new ArrayList<>());
+            if (incoming[c.id].b.bridge == null) roots.add(incoming[c.id]);
+        }
+        for (Join join : joins) {
+            int parent = join.from.a.ring.id;
+            children.get(parent).add(join.to);
+            connections.add(new Connection(parent, join.to.a.ring.id,
+                    bridge(factory, join.from.a), bridge(factory, join.from.b)));
+        }
+        while (!roots.isEmpty()) {
+            Cut start = roots.removeFirst(), end = start;
+            List<Integer> ids = new ArrayList<>();
+            while (true) {
+                int id = end.a.ring.id;
+                ids.add(id);
+                List<Cut> next = children.get(id);
+                if (next.size() != 1) {
+                    roots.addAll(next);
+                    break;
+                }
+                end = next.get(0);
+            }
+            chains.add(ids);
+            spirals.add((LineString) walk(factory, start, null, end).copy());
+        }
+        List<Pocket> pockets = new ArrayList<>();
+        if (spirals.size() == 1 && spirals.get(0).equalsExact(raw.get(0))) {
+            // The standalone spiral is already the complete stroke.
+            pockets.add(new Pocket(chains.get(0), spirals.get(0), (LineString) paths.get(0).copy()));
+        } else {
+            smoothPockets(chains, spirals, domain, pockets);
+        }
+        return new Result(contours, connections, pockets, raw.stream().map(p -> (LineString) p.copy()).toList(), paths);
+    }
+
+    private void smoothPockets(List<List<Integer>> chains, List<LineString> spirals,
+                               PreparedGeometry domain, List<Pocket> pockets) {
+        // Check each update against both finished pockets and the remaining raw
+        // spirals. A tight turn can then backtrack without undoing other pockets.
+        Quadtree neighbors = new Quadtree();
+        for (LineString line : spirals) neighbors.insert(line.getEnvelopeInternal(), line);
+        for (int i = 0; i < spirals.size(); i++) {
+            LineString line = spirals.get(i);
+            neighbors.remove(line.getEnvelopeInternal(), line);
+            LineString smooth = options.smoothingIterations() == 0 ? line
+                    : CurveOptimizer.smooth(line, domain, options, candidate -> {
+                        for (Object other : neighbors.query(candidate.getEnvelopeInternal()))
+                            if (candidate.intersects((LineString) other)) return false;
+                        return true;
+                    });
+            neighbors.insert(smooth.getEnvelopeInternal(), smooth);
+            pockets.add(smooth == line ? new Pocket(chains.get(i), line) : new Pocket(chains.get(i), line, smooth));
+        }
+    }
+
+    private static LineString bridge(GeometryFactory factory, End end) {
+        return factory.createLineString(new Coordinate[]{end.point.copy(), end.bridge.point.copy()});
     }
 }

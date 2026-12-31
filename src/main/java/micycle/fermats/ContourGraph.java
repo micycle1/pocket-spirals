@@ -12,6 +12,8 @@ import org.locationtech.jts.index.strtree.STRtree;
 import org.locationtech.jts.operation.buffer.BufferOp;
 import org.locationtech.jts.operation.buffer.BufferParameters;
 
+import micycle.fermats.ConnectedFermatSpirals.Options;
+
 /** Bidirectional stitching tuples (Tang & Ma, section 3) and a minimum spanning forest. */
 final class ContourGraph {
     private record Segment(Contour ring, LineSegment line) {}
@@ -41,8 +43,12 @@ final class ContourGraph {
     private final double w;
 
     ContourGraph(Polygon polygon, double spacing) {
-        w = spacing;
-        offsets(polygon);
+        this(polygon, new Options(spacing));
+    }
+
+    ContourGraph(Polygon polygon, Options options) {
+        w = options.spacing();
+        offsets(polygon, options);
         if (rings.isEmpty()) return;
         for (Contour ring : rings) {
             for (int i = 0; i < ring.points.length - 1; i++) {
@@ -50,14 +56,19 @@ final class ContourGraph {
                 index.insert(new Envelope(line.p0, line.p1), new Segment(ring, line));
             }
         }
-        // Include the domain boundary in subsequent visibility tests.
+        // At zero inset the boundary is already indexed as level zero. Its own
+        // bridges must be allowed to touch it at their endpoints.
+        if (rings.get(0).inset > 0) indexBoundary(polygon);
+        buildTree();
+    }
+
+    private void indexBoundary(Polygon polygon) {
         for (int i = 0; i <= polygon.getNumInteriorRing(); i++) {
             var line = i == 0 ? polygon.getExteriorRing() : polygon.getInteriorRingN(i - 1);
             Coordinate[] p = line.getCoordinates();
             for (int j = 1; j < p.length; j++)
                 boundary.insert(new Envelope(p[j - 1], p[j]), new LineSegment(p[j - 1], p[j]));
         }
-        buildTree();
     }
 
     boolean visible(LineSegment link, Contour from, Contour to) {
@@ -88,34 +99,42 @@ final class ContourGraph {
         return false;
     }
 
-    private void offsets(Polygon shape) {
+    private void offsets(Polygon shape, Options options) {
         var params = new BufferParameters(16);
         params.setSimplifyFactor(0);
-        double inset = w / 2;
+        params.setJoinStyle(switch (options.joinStyle()) {
+            case ROUND -> BufferParameters.JOIN_ROUND;
+            case MITRE -> BufferParameters.JOIN_MITRE;
+            case BEVEL -> BufferParameters.JOIN_BEVEL;
+        });
+        boolean adaptive = options.initialInset() == null;
+        double inset = adaptive ? w / 2 : options.initialInset();
         for (int level = 0; ; level++) {
-            Geometry layer = BufferOp.bufferOp(shape, -(inset + level * w), params);
+            double offset = inset + level * w;
+            Geometry layer = offset == 0 ? shape.copy() : BufferOp.bufferOp(shape, -offset, params);
             if (layer.isEmpty()) break;
 
             // Preserve a narrow neck or a hole at the first level whenever possible.
-            if (level == 0) {
+            if (adaptive && level == 0) {
                 while (inset > w / 1024 && (layer.getNumGeometries() != 1 ||
                         ((Polygon) layer.getGeometryN(0)).getNumInteriorRing() != shape.getNumInteriorRing())) {
                     inset /= 2;
+                    offset = inset;
                     layer = BufferOp.bufferOp(shape, -inset, params);
                 }
             }
             layer.normalize();
             for (int i = 0; i < layer.getNumGeometries(); i++) {
                 Polygon p = (Polygon) layer.getGeometryN(i);
-                add(level, p.getExteriorRing());
-                for (int j = 0; j < p.getNumInteriorRing(); j++) add(level, p.getInteriorRingN(j));
+                add(level, offset, false, p.getExteriorRing());
+                for (int j = 0; j < p.getNumInteriorRing(); j++) add(level, offset, true, p.getInteriorRingN(j));
             }
         }
     }
 
-    private void add(int level, LineString ring) {
+    private void add(int level, double inset, boolean hole, LineString ring) {
         if (ring.getLength() > w * 1e-8)
-            rings.add(new Contour(rings.size(), level, ring));
+            rings.add(new Contour(rings.size(), level, inset, hole, ring));
     }
 
     /** A nearest neighbor in each adjacent layer, independent of traversal direction. */

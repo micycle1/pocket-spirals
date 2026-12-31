@@ -6,14 +6,14 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.function.Consumer;
 import javax.imageio.ImageIO;
 
 import org.locationtech.jts.geom.*;
 import org.locationtech.jts.geom.Polygon;
 import org.locationtech.jts.io.WKTWriter;
 
-import micycle.fermats.ConnectedFermatSpirals.Options;
-import micycle.fermats.ConnectedFermatSpirals.StitchingStrategy;
+import micycle.fermats.ConnectedFermatSpirals.*;
 
 /** Run as a Java application to render a gallery and export the actual strokes. */
 public final class Gallery {
@@ -62,6 +62,8 @@ public final class Gallery {
         g.dispose();
         ImageIO.write(image, "png", dir.resolve("spirals.png").toFile());
         compareStrategies(dir, shapes[2]);
+        compareJoins(dir);
+        showStages(dir, shapes[2]);
     }
 
     private static void compareStrategies(Path dir, Polygon shape) throws IOException {
@@ -69,21 +71,76 @@ public final class Gallery {
         var image = new BufferedImage(480 * modes.length, 520, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = canvas(image);
         var options = new Options(6.2).withSeed(42).withStart(new Coordinate(0, 0));
-        g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 19));
         for (int i = 0; i < modes.length; i++) {
             var path = ConnectedFermatSpirals.generate(shape, options.withStrategy(modes[i]));
-            int x = 240 + 480 * i;
-            Graphics2D panel = (Graphics2D) g.create();
-            panel.translate(x, 240);
-            panel.scale(0.8, 0.8);
-            draw(panel, path);
-            panel.dispose();
-            String label = modes[i].name().replace('_', ' ');
-            g.setColor(INK[0]);
-            g.drawString(label, x - g.getFontMetrics().stringWidth(label) / 2, 494);
+            panel(g, i, modes[i].name().replace('_', ' '), p -> draw(p, path));
         }
         g.dispose();
         ImageIO.write(image, "png", dir.resolve("strategies.png").toFile());
+    }
+
+    private static void compareJoins(Path dir) throws IOException {
+        Polygon frame = (Polygon) FACTORY.toGeometry(new Envelope(-94, 94, -94, 94))
+                .difference(FACTORY.toGeometry(new Envelope(-23, 23, -23, 23)));
+        var image = new BufferedImage(1440, 520, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = canvas(image);
+        var options = new Options(6.2, 0.12, 0).withInitialInset(0).withCutSpacing(CutSpacing.EUCLIDEAN);
+        for (JoinStyle style : JoinStyle.values()) {
+            var path = ConnectedFermatSpirals.generate(frame, options.withJoinStyle(style));
+            panel(g, style.ordinal(), style.name(), p -> draw(p, path));
+        }
+        g.dispose();
+        ImageIO.write(image, "png", dir.resolve("joins.png").toFile());
+    }
+
+    private static void showStages(Path dir, Polygon shape) throws IOException {
+        var image = new BufferedImage(1920, 520, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = canvas(image);
+        Result result = ConnectedFermatSpirals.generateDetailed(shape, 6.2);
+        panel(g, 0, "OFFSET CONTOURS", p -> {
+            for (var c : result.contours()) draw(p, c.ring(), INK[c.level() % INK.length]);
+        });
+        panel(g, 1, "RAW POCKETS", p -> {
+            int i = 0;
+            for (var pocket : result.pockets()) draw(p, pocket.path(), INK[(i++ * 5) % INK.length]);
+        });
+        panel(g, 2, "SMOOTHED POCKETS", p -> {
+            int i = 0;
+            for (var pocket : result.pockets()) draw(p, pocket.smoothedPath(), INK[(i++ * 5) % INK.length]);
+        });
+        panel(g, 3, "RAW PATH AND BRIDGES", p -> {
+            for (var path : result.rawPaths()) draw(p, path, INK[0]);
+            p.setStroke(new BasicStroke(6, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND));
+            for (var link : result.connections()) {
+                draw(p, link.first(), INK[4]);
+                draw(p, link.second(), INK[4]);
+            }
+        });
+        g.dispose();
+        ImageIO.write(image, "png", dir.resolve("stages.png").toFile());
+    }
+
+    private static void panel(Graphics2D g, int column, String label, Consumer<Graphics2D> paint) {
+        int x = 240 + 480 * column;
+        Graphics2D panel = (Graphics2D) g.create();
+        panel.translate(x, 240);
+        panel.scale(0.8, 0.8);
+        paint.accept(panel);
+        panel.dispose();
+        g.setColor(INK[0]);
+        g.setFont(new Font(Font.MONOSPACED, Font.BOLD, 19));
+        g.drawString(label, x - g.getFontMetrics().stringWidth(label) / 2, 494);
+    }
+
+    private static void draw(Graphics2D g, LineString line, Color color) {
+        var path = new java.awt.geom.Path2D.Double();
+        path.moveTo(line.getCoordinateN(0).x * 2.85, -line.getCoordinateN(0).y * 2.85);
+        for (int i = 1; i < line.getNumPoints(); i++) {
+            Coordinate point = line.getCoordinateN(i);
+            path.lineTo(point.x * 2.85, -point.y * 2.85);
+        }
+        g.setColor(color);
+        g.draw(path);
     }
 
     private static Graphics2D canvas(BufferedImage image) {
