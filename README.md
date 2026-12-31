@@ -2,9 +2,9 @@
 
 Fill a JTS polygon with one continuous, open drawing stroke. By default the line winds into each pocket and comes back out between the earlier turns. Both endpoints are on the outermost offset unless you choose a start point. Holes stay clear.
 
-![Three single strokes filling a disk, a five-lobed shape and a disk with four holes](docs/spirals.png)
+![Path controls, four stitching strategies, three offset joins, two cut spacing modes and the stages from contours to a smoothed stroke](docs/spirals.png)
 
-Color follows distance along each stroke, from navy at the start to raspberry at the end. Each example uses the same spacing and start phase.
+The gradient follows each stroke from navy to raspberry. The dashed clover shows how an inset can split one polygon into three strokes. The corner close-ups use the same 18-unit cut and show the straight-line gap in teal.
 
 ## Quick start
 
@@ -147,7 +147,7 @@ Run `mvn test` to check the two-arm traversal, holes, pocket connections, narrow
 mvn test-compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java "-Dexec.mainClass=micycle.fermats.Gallery" "-Dexec.classpathScope=test" "-Djava.awt.headless=true"
 ```
 
-The gallery writes the four PNGs, one editable SVG path per shape in the first image, and the corresponding JTS WKT files to `target/gallery/`. The SVG and PNG flip the Y axis for display.
+The gallery writes the four README PNGs to `target/gallery/`. It also exports the disk, five-lobed shape and perforated disk from the top row as single-path SVGs and JTS WKT files. The SVG and PNG flip the Y axis for display.
 
 ## Construction and tradeoffs
 
