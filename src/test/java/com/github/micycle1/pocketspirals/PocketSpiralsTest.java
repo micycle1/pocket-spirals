@@ -97,17 +97,17 @@ class PocketSpiralsTest {
     @Test
     void equidistantSamplesKeepSeededJoinsAndSmoothingStable() {
         // Parallel sides create ties both between ring samples and between
-        // projected edges. These reference values use the original JTS search.
+        // projected edges. In these reference values the lowest index wins.
         Polygon box = rectangle(-52, -48, 104, 96);
         var result = generateDetailed(box, new Options(3).withStrategy(RANDOM));
-        assertEquals(121, result.rawPaths().get(0).getNumPoints());
+        assertEquals(122, result.rawPaths().get(0).getNumPoints());
         var bridge = result.connections().get(0).first();
         assertEquals(50.5, bridge.getCoordinateN(0).x, 1e-10);
-        assertEquals(-1.4362934362934254, bridge.getCoordinateN(0).y, 1e-10);
+        assertEquals(-0.6872586872586623, bridge.getCoordinateN(0).y, 1e-10);
         LineString smooth = result.paths().get(0);
-        assertEquals(2288, smooth.getNumPoints());
-        assertEquals(-40.33554058149663, smooth.getCoordinateN(2017).x, 1e-6);
-        assertEquals(-36.16060225444934, smooth.getCoordinateN(2017).y, 1e-6);
+        assertEquals(2292, smooth.getNumPoints());
+        assertEquals(-41.42727149973405, smooth.getCoordinateN(2017).x, 1e-6);
+        assertEquals(-31.63489822238418, smooth.getCoordinateN(2017).y, 1e-6);
     }
 
     @Test

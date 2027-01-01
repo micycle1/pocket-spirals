@@ -1,52 +1,45 @@
 package com.github.micycle1.pocketspirals;
 
 import java.util.Arrays;
-import java.util.function.IntFunction;
-
-import org.locationtech.jts.geom.Envelope;
-import org.locationtech.jts.index.strtree.STRtree;
 
 /**
- * Sparse uniform grid for fixed-radius searches. Items are linked by their
- * caller-supplied array indices. Search the home cell and its eight neighbors
- * with a cell width at least the search radius. Hash collisions are harmless
- * because callers test the actual distances and only keep the closest items.
+ * Sparse uniform grid for fixed-radius searches. Points are stored contiguously
+ * by hash bucket, in increasing index order, so a search reads them in sequence.
+ * Search the home cell and its eight neighbors with a cell width at least the
+ * search radius. Hash collisions are harmless because callers test the actual
+ * distances and only keep the closest items.
  */
 final class ProximityGrid {
-    private final int[] heads, next;
+    private final int[] starts, buckets;
     private double width;
-    private IntFunction<Envelope> bounds;
-    private int[] rank;
+    /** Caller's point index and coordinates at each slot. */
+    final int[] items;
+    final double[] x, y;
 
     ProximityGrid(int capacity) {
-        heads = new int[Integer.highestOneBit(Math.max(16, capacity)) * 2];
-        next = new int[capacity];
+        starts = new int[Integer.highestOneBit(Math.max(16, capacity)) * 2 + 1];
+        buckets = new int[capacity];
+        items = new int[capacity];
+        x = new double[capacity];
+        y = new double[capacity];
     }
 
-    void reset(double width, IntFunction<Envelope> bounds) {
+    /** Replace the contents. Both arrays must match the capacity. */
+    void build(double width, double[] px, double[] py) {
         this.width = width;
-        this.bounds = bounds;
-        rank = null;
-        Arrays.fill(heads, -1);
-    }
-
-    /** Preserve the original STRtree query order on exact ties. A traversal
-     * of the full tree visits any subset in the same relative order. */
-    boolean precedes(int candidate, int current) {
-        if (candidate == current) return false;
-        if (rank == null) {
-            var tree = new STRtree();
-            Envelope all = new Envelope();
-            for (int i = 0; i < next.length; i++) {
-                Envelope box = bounds.apply(i);
-                tree.insert(box, i);
-                all.expandToInclude(box);
-            }
-            rank = new int[next.length];
-            int index = 0;
-            for (Object item : tree.query(all)) rank[(int) item] = index++;
+        Arrays.fill(starts, 0);
+        for (int i = 0; i < items.length; i++) {
+            buckets[i] = bucket(cell(px[i]), cell(py[i]));
+            starts[buckets[i]]++;
         }
-        return rank[candidate] < rank[current];
+        for (int b = 1; b < starts.length; b++) starts[b] += starts[b - 1];
+        // Fill backwards. Each bucket's end moves down to become its start.
+        for (int i = items.length - 1; i >= 0; i--) {
+            int slot = --starts[buckets[i]];
+            items[slot] = i;
+            x[slot] = px[i];
+            y[slot] = py[i];
+        }
     }
 
     int cell(double position) {
@@ -54,21 +47,17 @@ final class ProximityGrid {
         return (int) (long) Math.floor(position / width);
     }
 
-    private int bucket(int x, int y) {
-        return (x * 73856093 ^ y * 19349663) & (heads.length - 1);
+    int bucket(int x, int y) {
+        return (x * 73856093 ^ y * 19349663) & (starts.length - 2);
     }
 
-    void insert(int index, double x, double y) {
-        int bucket = bucket(cell(x), cell(y));
-        next[index] = heads[bucket];
-        heads[bucket] = index;
+    /** First slot of a bucket. */
+    int start(int bucket) {
+        return starts[bucket];
     }
 
-    int first(int x, int y) {
-        return heads[bucket(x, y)];
-    }
-
-    int next(int index) {
-        return next[index];
+    /** Slot after the last one of a bucket. */
+    int end(int bucket) {
+        return starts[bucket + 1];
     }
 }

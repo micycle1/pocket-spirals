@@ -79,22 +79,57 @@ final class Contour {
         // circle cannot hide a crossing, even on a highly concave contour.
         int n = points.length - 1;
         int left = segment(anchor), right = (left + 1) % n;
+        boolean moveBack = position != Anchor.START, moveAhead = position != Anchor.END;
+        double rate = position == Anchor.MIDDLE ? 0.5 : 1;
+        Coordinate fixed = at(anchor);
         double lo = width;
-        double factor = position == Anchor.MIDDLE ? 2 : 1;
         for (int event = 0; event <= n && lo < limit; event++) {
-            double back = position == Anchor.START ? Double.POSITIVE_INFINITY : factor * wrap(anchor - distance[left]);
-            double ahead = position == Anchor.END ? Double.POSITIVE_INFINITY : factor * wrap(distance[right] - anchor);
+            double toLeft = wrap(anchor - distance[left]), toRight = wrap(distance[right] - anchor);
+            double back = moveBack ? toLeft / rate : Double.POSITIVE_INFINITY;
+            double ahead = moveAhead ? toRight / rate : Double.POSITIVE_INFINITY;
             double hi = Math.min(limit, Math.min(back, ahead));
+            int i = left, j = right;
             if (back <= ahead) left = (left + n - 1) % n;
             if (ahead <= back) right = (right + 1) % n;
             if (hi <= lo) continue;
-            if (chord(anchor, hi, position) >= width) {
-                for (int k = 0; k < 44; k++) {
-                    double mid = (lo + hi) / 2;
-                    if (chord(anchor, mid, position) < width) lo = mid;
-                    else hi = mid;
-                }
-                return hi;
+
+            // Chord at the end of the interval and its change per unit of span.
+            double dx, dy, vx = 0, vy = 0;
+            if (moveAhead) {
+                int k = j == 0 ? n : j;
+                Coordinate p = points[k - 1], q = points[k];
+                double segment = distance[k] - distance[k - 1];
+                double ux = (q.x - p.x) / segment, uy = (q.y - p.y) / segment;
+                double rest = toRight - hi * rate;
+                dx = q.x - rest * ux;
+                dy = q.y - rest * uy;
+                vx = ux * rate;
+                vy = uy * rate;
+            } else {
+                dx = fixed.x;
+                dy = fixed.y;
+            }
+            if (moveBack) {
+                Coordinate p = points[i], q = points[i + 1];
+                double segment = distance[i + 1] - distance[i];
+                double ux = (q.x - p.x) / segment, uy = (q.y - p.y) / segment;
+                double rest = toLeft - hi * rate;
+                dx -= p.x + rest * ux;
+                dy -= p.y + rest * uy;
+                vx += ux * rate;
+                vy += uy * rate;
+            } else {
+                dx -= fixed.x;
+                dy -= fixed.y;
+            }
+            double excess = dx * dx + dy * dy - width * width;
+            if (excess >= 0) {
+                // Step back to the nearest root of |d - t v|^2 = width^2. The
+                // interval starts inside the circle, so the chord is growing here.
+                double a = vx * vx + vy * vy, b = dx * vx + dy * vy;
+                double root = Math.sqrt(Math.max(0, b * b - a * excess));
+                double t = excess == 0 ? 0 : excess / (b + root);
+                return Math.max(lo, hi - t);
             }
             lo = hi;
         }
