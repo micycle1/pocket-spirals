@@ -1,7 +1,7 @@
-package micycle.fermats;
+package com.github.micycle1.pocketspirals;
 
-import static micycle.fermats.ConnectedFermatSpirals.*;
-import static micycle.fermats.ConnectedFermatSpirals.StitchingStrategy.*;
+import static com.github.micycle1.pocketspirals.PocketSpirals.*;
+import static com.github.micycle1.pocketspirals.PocketSpirals.StitchingStrategy.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.util.Random;
@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.locationtech.jts.geom.*;
 import org.locationtech.jts.io.WKTReader;
 
-class ConnectedFermatSpiralsTest {
+class PocketSpiralsTest {
     private static final GeometryFactory GF = new GeometryFactory(new PrecisionModel(), 3857);
 
     private static Polygon rectangle(double x, double y, double width, double height) {

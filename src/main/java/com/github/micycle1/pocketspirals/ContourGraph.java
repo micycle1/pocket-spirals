@@ -1,4 +1,4 @@
-package micycle.fermats;
+package com.github.micycle1.pocketspirals;
 
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -12,7 +12,7 @@ import org.locationtech.jts.index.strtree.STRtree;
 import org.locationtech.jts.operation.buffer.BufferOp;
 import org.locationtech.jts.operation.buffer.BufferParameters;
 
-import micycle.fermats.ConnectedFermatSpirals.Options;
+import com.github.micycle1.pocketspirals.PocketSpirals.Options;
 
 /** Bidirectional stitching tuples (Tang & Ma, section 3) and a minimum spanning forest. */
 final class ContourGraph {

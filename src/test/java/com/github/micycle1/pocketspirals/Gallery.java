@@ -1,4 +1,4 @@
-package micycle.fermats;
+package com.github.micycle1.pocketspirals;
 
 import java.awt.*;
 import java.awt.geom.Ellipse2D;
@@ -15,7 +15,7 @@ import org.locationtech.jts.geom.*;
 import org.locationtech.jts.geom.Polygon;
 import org.locationtech.jts.io.WKTWriter;
 
-import micycle.fermats.ConnectedFermatSpirals.*;
+import com.github.micycle1.pocketspirals.PocketSpirals.*;
 
 /** Run as a Java application to render a gallery and export the actual strokes. */
 public final class Gallery {
@@ -49,7 +49,7 @@ public final class Gallery {
         Path dir = Path.of("target", "gallery");
         Files.createDirectories(dir);
         Polygon shape = perforated();
-        Result result = ConnectedFermatSpirals.generateDetailed(shape, 6.2);
+        Result result = PocketSpirals.generateDetailed(shape, 6.2);
         overview(dir, shape, result);
         compareStrategies(dir, shape);
         compareJoins(dir);
@@ -67,14 +67,14 @@ public final class Gallery {
         String[] labels = {"Spacing 8", "Phase 0.65", "Start (0, 0)"};
         Options[] settings = {new Options(8), new Options(5.2, 0.65, 4), new Options(5.2).withStart(new Coordinate())};
         for (int i = 0; i < shapes.length; i++) {
-            var path = ConnectedFermatSpirals.generate(shapes[i], settings[i]);
+            var path = PocketSpirals.generate(shapes[i], settings[i]);
             Files.writeString(dir.resolve(names[i] + ".wkt"), new WKTWriter().write(path));
             Files.writeString(dir.resolve(names[i] + ".svg"), svg(path));
             cell(g, 4, i, 302, labels[i], p -> markedPath(p, path));
         }
         // The necks vanish at the chosen inset. Show each pen-down stroke separately.
         var clover = (Polygon) disk(0, 51, 45).union(disk(-44, -25, 45)).union(disk(44, -25, 45));
-        var parts = ConnectedFermatSpirals.generateAll(clover, new Options(5).withInitialInset(12));
+        var parts = PocketSpirals.generateAll(clover, new Options(5).withInitialInset(12));
         cell(g, 4, 3, 302, "Inset 12   /   " + parts.size() + " paths", p -> {
             p.translate(0, 36);
             p.setStroke(new BasicStroke(3, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND, 1, new float[]{8, 9}, 0));
@@ -88,7 +88,7 @@ public final class Gallery {
         String[] strategies = {"Fermat", "Minimum curvature", "Hybrid (default)", "Random   /   seed 42"};
         for (StitchingStrategy strategy : StitchingStrategy.values()) {
             var options = new Options(5.2).withStrategy(strategy).withSeed(42);
-            var path = ConnectedFermatSpirals.generate(letter, options);
+            var path = PocketSpirals.generate(letter, options);
             cell(g, 4, strategy.ordinal(), 872, strategies[strategy.ordinal()], p -> draw(p, path));
         }
 
@@ -97,7 +97,7 @@ public final class Gallery {
         String[] styles = {"Round", "Mitre", "Bevel"};
         for (JoinStyle style : JoinStyle.values()) {
             var options = new Options(8, 0.12, 0).withInitialInset(0).withJoinStyle(style);
-            var path = ConnectedFermatSpirals.generate(frame, options);
+            var path = PocketSpirals.generate(frame, options);
             cell(g, 5, style.ordinal(), 1400, styles[style.ordinal()], p -> draw(p, path));
         }
         for (var mode : CutSpacing.values()) cutDetail(g, mode);
@@ -171,7 +171,7 @@ public final class Gallery {
     private static void cutDetail(Graphics2D g, CutSpacing mode) {
         var square = (Polygon) FACTORY.toGeometry(new Envelope(0, 100, 0, 100));
         var options = new Options(10, 0, 0).withInitialInset(0).withStart(new Coordinate(0, 6)).withCutSpacing(mode);
-        var path = ConnectedFermatSpirals.generate(square, options);
+        var path = PocketSpirals.generate(square, options);
         Coordinate start = path.getCoordinate(), end = path.getCoordinateN(path.getNumPoints() - 1);
         String label = mode == CutSpacing.ARC_LENGTH ? "Arc length" : "Euclidean";
         cell(g, 5, 3 + mode.ordinal(), 1400, label, p -> {
@@ -203,7 +203,7 @@ public final class Gallery {
         Graphics2D g = canvas(image);
         var options = new Options(6.2).withSeed(42).withStart(new Coordinate(0, 0));
         for (int i = 0; i < modes.length; i++) {
-            var path = ConnectedFermatSpirals.generate(shape, options.withStrategy(modes[i]));
+            var path = PocketSpirals.generate(shape, options.withStrategy(modes[i]));
             panel(g, i, modes[i].name().replace('_', ' '), p -> draw(p, path));
         }
         g.dispose();
@@ -221,7 +221,7 @@ public final class Gallery {
         Graphics2D g = canvas(image);
         var options = new Options(6.2, 0.12, 0).withInitialInset(0).withCutSpacing(CutSpacing.EUCLIDEAN);
         for (JoinStyle style : JoinStyle.values()) {
-            var path = ConnectedFermatSpirals.generate(frame, options.withJoinStyle(style));
+            var path = PocketSpirals.generate(frame, options.withJoinStyle(style));
             panel(g, style.ordinal(), style.name(), p -> draw(p, path));
         }
         g.dispose();

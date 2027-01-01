@@ -1,4 +1,4 @@
-package micycle.fermats;
+package com.github.micycle1.pocketspirals;
 
 import java.util.List;
 import java.util.Objects;
@@ -13,8 +13,8 @@ import org.locationtech.jts.geom.prep.PreparedGeometry;
 import org.locationtech.jts.geom.prep.PreparedGeometryFactory;
 
 /** Contour-following, two-armed spiral fills in the XY plane. All lengths use input coordinates. */
-public final class ConnectedFermatSpirals {
-    private ConnectedFermatSpirals() {}
+public final class PocketSpirals {
+    private PocketSpirals() {}
 
     /** Treatment of exposed corners of an inward offset, including corners around holes. */
     public enum JoinStyle { ROUND, MITRE, BEVEL }

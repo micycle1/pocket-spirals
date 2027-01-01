@@ -1,4 +1,4 @@
-package micycle.fermats;
+package com.github.micycle1.pocketspirals;
 
 import java.util.function.Predicate;
 
@@ -6,7 +6,7 @@ import org.locationtech.jts.geom.*;
 import org.locationtech.jts.geom.prep.PreparedGeometry;
 import org.locationtech.jts.simplify.DouglasPeuckerSimplifier;
 
-import micycle.fermats.ConnectedFermatSpirals.Options;
+import com.github.micycle1.pocketspirals.PocketSpirals.Options;
 
 /** Spacing-preserving fairing, following the least squares formulation in the appendix. */
 final class CurveOptimizer {

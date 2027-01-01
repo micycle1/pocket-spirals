@@ -1,4 +1,4 @@
-package micycle.fermats;
+package com.github.micycle1.pocketspirals;
 
 import java.util.Arrays;
 import java.util.function.IntFunction;

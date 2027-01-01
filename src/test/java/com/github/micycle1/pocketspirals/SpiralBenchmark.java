@@ -1,4 +1,4 @@
-package micycle.fermats;
+package com.github.micycle1.pocketspirals;
 
 import java.util.Arrays;
 import java.util.Locale;
@@ -6,14 +6,14 @@ import java.util.Locale;
 import org.locationtech.jts.geom.LineString;
 import org.locationtech.jts.geom.Polygon;
 
-import micycle.fermats.ConnectedFermatSpirals.Options;
+import com.github.micycle1.pocketspirals.PocketSpirals.Options;
 
 /** Manual end-to-end benchmark. Run on a quiet machine, outside the test suite. */
 public final class SpiralBenchmark {
     private record Drawing(String name, Polygon polygon, Options options, boolean detailed) {
         LineString draw() {
-            return detailed ? ConnectedFermatSpirals.generateDetailed(polygon, options).paths().get(0)
-                    : ConnectedFermatSpirals.generate(polygon, options);
+            return detailed ? PocketSpirals.generateDetailed(polygon, options).paths().get(0)
+                    : PocketSpirals.generate(polygon, options);
         }
     }
 

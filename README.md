@@ -1,6 +1,6 @@
-# Connected Fermat Spirals
+# Pocket Spirals
 
-Fill a JTS polygon with one continuous, open drawing stroke. By default the line winds into each pocket and comes back out between the earlier turns. Both endpoints are on the outermost offset unless you choose a start point. Holes stay clear.
+Fill a JTS polygon with one continuous, open drawing stroke, using connected Fermat spirals. By default the line winds into each pocket and comes back out between the earlier turns. Both endpoints are on the outermost offset unless you choose a start point. Holes stay clear.
 
 ![Path controls, four stitching strategies, three offset joins, two cut spacing modes and the stages from contours to a smoothed stroke](docs/spirals.png)
 
@@ -8,15 +8,15 @@ The gradient follows each stroke from navy to raspberry. The dashed clover shows
 
 ## Quick start
 
-Requires Java 17+ and [JTS Core](https://github.com/locationtech/jts) 1.20.0. Build with `mvn package` or use `mvn install` for local Maven projects. The Maven coordinates are `micycle:fermat-spirals:1.0-SNAPSHOT`. If using the JAR directly, put `jts-core` on the classpath too.
+Requires Java 17+ and [JTS Core](https://github.com/locationtech/jts) 1.20.0. Build with `mvn package` or use `mvn install` for local Maven projects. The Maven coordinates are `com.github.micycle1:pocket-spirals:1.0-SNAPSHOT`. If using the JAR directly, put `jts-core` on the classpath too.
 
 ```java
-import micycle.fermats.ConnectedFermatSpirals;
+import com.github.micycle1.pocketspirals.PocketSpirals;
 import org.locationtech.jts.geom.*;
 
 GeometryFactory gf = new GeometryFactory();
 Polygon disk = (Polygon) gf.createPoint(new Coordinate(200, 200)).buffer(175, 64);
-LineString stroke = ConnectedFermatSpirals.generate(disk, 8.0);
+LineString stroke = PocketSpirals.generate(disk, 8.0);
 ```
 
 Use `stroke.getCoordinates()` as ordered XY vertices. Leave the polyline open. In Processing's Java mode, for example, draw it inside `draw()` with
@@ -35,8 +35,8 @@ For drawing a moving pen at constant speed, wrap the line in JTS's `LengthIndexe
 ## Controls
 
 ```java
-var options = new ConnectedFermatSpirals.Options(4.4, 0.18, 5);
-LineString path = ConnectedFermatSpirals.generate(polygon, options);
+var options = new PocketSpirals.Options(4.4, 0.18, 5);
+LineString path = PocketSpirals.generate(polygon, options);
 ```
 
 | Parameter | Default | Effect |
@@ -58,15 +58,15 @@ LineString path = ConnectedFermatSpirals.generate(polygon, options);
 The three drawings use the same square frame, spacing 6.2, zero inset and no smoothing. Inward offsets show the join style at concave corners and around holes. Convex outer corners of a square stay sharp in every style. JTS applies its default mitre limit to very long points.
 
 ```java
-import micycle.fermats.ConnectedFermatSpirals.Options;
-import micycle.fermats.ConnectedFermatSpirals.JoinStyle;
-import micycle.fermats.ConnectedFermatSpirals.CutSpacing;
+import com.github.micycle1.pocketspirals.PocketSpirals.Options;
+import com.github.micycle1.pocketspirals.PocketSpirals.JoinStyle;
+import com.github.micycle1.pocketspirals.PocketSpirals.CutSpacing;
 
 var settings = new Options(6.2, 0.12, 0)
         .withJoinStyle(JoinStyle.BEVEL)
         .withInitialInset(0)
         .withCutSpacing(CutSpacing.EUCLIDEAN);
-LineString stroke = ConnectedFermatSpirals.generate(polygon, settings);
+LineString stroke = PocketSpirals.generate(polygon, settings);
 ```
 
 An inset of zero includes the polygon boundary and its holes as the first contours. An explicit inset stays fixed even if it splits a narrow neck. Smoothing may move vertices inward. Set smoothing iterations to zero for exact offset arcs.
@@ -87,14 +87,14 @@ Each drawing starts at (0, 0) and uses spacing 6.2. The color tracks travel alon
 | `RANDOM` | Pick among feasible sampled sites using a fresh random sequence initialized from the seed for each call. |
 
 ```java
-import micycle.fermats.ConnectedFermatSpirals.Options;
-import micycle.fermats.ConnectedFermatSpirals.StitchingStrategy;
+import com.github.micycle1.pocketspirals.PocketSpirals.Options;
+import com.github.micycle1.pocketspirals.PocketSpirals.StitchingStrategy;
 
 var settings = new Options(6.2)
         .withStrategy(StitchingStrategy.RANDOM)
         .withSeed(42)
         .withStart(new Coordinate(0, 0));
-LineString drawing = ConnectedFermatSpirals.generate(polygon, settings);
+LineString drawing = PocketSpirals.generate(polygon, settings);
 ```
 
 ### Starting inside the drawing
@@ -110,7 +110,7 @@ Options copy the coordinate. Use `settings.withStart(null)` to restore phase-bas
 `generateDetailed` returns the drawing stages from the same routing run. This is useful for coloring individual pockets, drawing just the bridges or comparing the raw and smoothed strokes.
 
 ```java
-var result = ConnectedFermatSpirals.generateDetailed(polygon, settings);
+var result = PocketSpirals.generateDetailed(polygon, settings);
 for (var pocket : result.pockets()) {
     LineString raw = pocket.path();
     LineString spiral = pocket.smoothedPath();
@@ -141,20 +141,20 @@ Use a valid JTS `Polygon` in planar XY coordinates. Offsets are calculated in do
 
 ## Gallery and tests
 
-Run `mvn test` to check the two-arm traversal, holes, pocket connections, narrow necks, smoothing, precision, and irregular outlines. Run [Gallery.java](src/test/java/micycle/fermats/Gallery.java) in an IDE or from the project directory with
+Run `mvn test` to check the two-arm traversal, holes, pocket connections, narrow necks, smoothing, precision, and irregular outlines. Run [Gallery.java](src/test/java/com/github/micycle1/pocketspirals/Gallery.java) in an IDE or from the project directory with
 
 ```sh
-mvn test-compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java "-Dexec.mainClass=micycle.fermats.Gallery" "-Dexec.classpathScope=test" "-Djava.awt.headless=true"
+mvn test-compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java "-Dexec.mainClass=com.github.micycle1.pocketspirals.Gallery" "-Dexec.classpathScope=test" "-Djava.awt.headless=true"
 ```
 
 The gallery writes the four README PNGs to `target/gallery/`. It also exports the disk, five-lobed shape and perforated disk from the top row as single-path SVGs and JTS WKT files. The SVG and PNG flip the Y axis for display.
 
 ### Measuring performance
 
-Run [SpiralBenchmark.java](src/test/java/micycle/fermats/SpiralBenchmark.java) to time complete drawings with and without smoothing, including a separate `generateDetailed` run for the perforated disk. It builds the input polygons once, warms up for five rounds and reports the median of nine timed runs per case. Use the same JDK and machine when comparing revisions.
+Run [SpiralBenchmark.java](src/test/java/com/github/micycle1/pocketspirals/SpiralBenchmark.java) to time complete drawings with and without smoothing, including a separate `generateDetailed` run for the perforated disk. It builds the input polygons once, warms up for five rounds and reports the median of nine timed runs per case. Use the same JDK and machine when comparing revisions.
 
 ```sh
-mvn test-compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java "-Dexec.mainClass=micycle.fermats.SpiralBenchmark" "-Dexec.classpathScope=test"
+mvn test-compile org.codehaus.mojo:exec-maven-plugin:3.5.0:java "-Dexec.mainClass=com.github.micycle1.pocketspirals.SpiralBenchmark" "-Dexec.classpathScope=test"
 ```
 
 ## Construction and tradeoffs

@@ -1,4 +1,4 @@
-package micycle.fermats;
+package com.github.micycle1.pocketspirals;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -13,9 +13,9 @@ import org.locationtech.jts.geom.prep.PreparedGeometry;
 import org.locationtech.jts.geom.prep.PreparedGeometryFactory;
 import org.locationtech.jts.index.quadtree.Quadtree;
 
-import micycle.fermats.ConnectedFermatSpirals.*;
-import micycle.fermats.Contour.Anchor;
-import micycle.fermats.ContourGraph.Edge;
+import com.github.micycle1.pocketspirals.PocketSpirals.*;
+import com.github.micycle1.pocketspirals.Contour.Anchor;
+import com.github.micycle1.pocketspirals.ContourGraph.Edge;
 
 /** Reroute pairs of contour arcs and walk the resulting two-ended path. */
 final class Router {
